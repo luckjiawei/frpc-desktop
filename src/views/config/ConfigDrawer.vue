@@ -94,9 +94,7 @@ const defaultFormData: ConfigEditorData = {
     heartbeatInterval: 30,
     heartbeatTimeout: 90
   },
-  metadatas: {
-    token: ""
-  },
+  metadatas: {},
   webServer: {
     enable: true,
     addr: "127.0.0.1",
@@ -117,13 +115,11 @@ const defaultFormData: ConfigEditorData = {
 const formData = ref<ConfigEditorData>(_.cloneDeep(defaultFormData));
 const loading = ref(0);
 const activeTab = ref("server");
-// `metadatas.token` keeps its dedicated multi-user field above; every other
-// entry is edited through the generic key/value list.
+// Every metadata entry, including `token`, is edited through the generic
+// key/value list.
 const newMetadata = reactive({ key: "", value: "" });
 const metadataEntries = computed(() =>
-  Object.entries(formData.value.metadatas ?? {}).filter(
-    ([key]) => !(formData.value.multiuser && key === "token")
-  )
+  Object.entries(formData.value.metadatas ?? {})
 );
 // Metadata keys that commonly carry credentials stay masked, with an explicit
 // reveal control supplied by `show-password`.
@@ -228,13 +224,6 @@ const rules = reactive<FormRules>({
     {
       required: true,
       message: t("config.form.multiuser.requireMessage"),
-      trigger: "blur"
-    }
-  ],
-  "metadatas.token": [
-    {
-      required: true,
-      message: t("config.form.metadatasToken.requireMessage"),
       trigger: "blur"
     }
   ],
@@ -414,25 +403,32 @@ const frpcSource = ref<"downloaded" | "custom">("downloaded");
 let hydratingForm = true;
 /** Serialized form state treated as saved, used to ignore no-op mutations. */
 let cleanSnapshot = "";
-/** Snapshot captured when a save was submitted; null when no save is pending. */
+/**
+ * Snapshot captured when a save was submitted; null when no save is pending.
+ * While a save is in flight this state counts as saved so closing the drawer
+ * only warns about changes made after the save was sent.
+ */
 let submittedSnapshot: string | null = null;
+/** Prevents overlapping submits while validation or IPC is in flight. */
+let saveInFlight = false;
 const serializeForm = () => JSON.stringify([formData.value, frpcSource.value]);
 const listenerCleanups: Array<() => void> = [];
 
-watch(
-  formData,
-  () => {
-    if (!hydratingForm && serializeForm() !== cleanSnapshot) {
-      formDirty.value = true;
-    }
-  },
-  { deep: true }
-);
+/** Recomputes dirty state from the saved snapshot, so reverting edits clears it. */
+const evaluateFormDirty = () => {
+  if (hydratingForm) {
+    formDirty.value = false;
+    return;
+  }
+  const snapshot = serializeForm();
+  formDirty.value =
+    snapshot !== cleanSnapshot && snapshot !== submittedSnapshot;
+};
+
+watch(formData, evaluateFormDirty, { deep: true });
 
 watch(frpcSource, () => {
-  if (!hydratingForm && serializeForm() !== cleanSnapshot) {
-    formDirty.value = true;
-  }
+  evaluateFormDirty();
   formRef.value?.clearValidate(["frpcVersion", "customFrpcPath"]);
 });
 
@@ -446,21 +442,22 @@ watch(
 const metadataValue = (value: unknown) =>
   typeof value === "string" ? value : value == null ? "" : String(value);
 
+/**
+ * Adds the metadata draft row to the form.
+ * Returns false (after warning) when the draft cannot be added, so saving can
+ * abort instead of silently discarding what the user typed.
+ */
 const addMetadata = () => {
   const key = newMetadata.key.trim();
   if (!key) {
     ElMessage.warning(t("config.form.metadatas.keyRequired"));
-    return;
-  }
-  if (formData.value.multiuser && key === "token") {
-    ElMessage.warning(t("config.form.metadatas.keyReserved"));
-    return;
+    return false;
   }
   if (
     Object.prototype.hasOwnProperty.call(formData.value.metadatas ?? {}, key)
   ) {
     ElMessage.warning(t("config.form.metadatas.keyDuplicate"));
-    return;
+    return false;
   }
   formData.value.metadatas = {
     ...(formData.value.metadatas ?? {}),
@@ -468,6 +465,7 @@ const addMetadata = () => {
   };
   newMetadata.key = "";
   newMetadata.value = "";
+  return true;
 };
 
 const removeMetadata = (key: string) => {
@@ -476,16 +474,20 @@ const removeMetadata = (key: string) => {
   formData.value.metadatas = metadatas;
 };
 
+/**
+ * Adds the OIDC endpoint param draft row to the form.
+ * Returns false (after warning) when the draft cannot be added.
+ */
 const addOidcParam = () => {
   const key = newOidcParam.key.trim();
   if (!key) {
     ElMessage.warning(t("config.form.metadatas.keyRequired"));
-    return;
+    return false;
   }
   const params = formData.value.auth.oidc.additionalEndpointParams ?? {};
   if (Object.prototype.hasOwnProperty.call(params, key)) {
     ElMessage.warning(t("config.form.metadatas.keyDuplicate"));
-    return;
+    return false;
   }
   formData.value.auth.oidc.additionalEndpointParams = {
     ...params,
@@ -493,6 +495,7 @@ const addOidcParam = () => {
   };
   newOidcParam.key = "";
   newOidcParam.value = "";
+  return true;
 };
 
 const removeOidcParam = (key: string) => {
@@ -503,10 +506,16 @@ const removeOidcParam = (key: string) => {
   formData.value.auth.oidc.additionalEndpointParams = params;
 };
 
-const handleSubmit = useDebounceFn(() => {
-  if (!formRef.value) return;
-  formRef.value.validate(async (valid, fields) => {
+const handleSubmit = () => {
+  if (saveInFlight || !formRef.value) return;
+  // Commit key/value rows that were typed but not added yet, so Save persists
+  // the whole visible panel instead of leaving a draft behind.
+  if (metadataDraftDirty.value && !addMetadata()) return;
+  if (oidcParamDraftDirty.value && !addOidcParam()) return;
+  saveInFlight = true;
+  formRef.value.validate((valid, fields) => {
     if (!valid) {
+      saveInFlight = false;
       const invalidField = formRef.value?.fields.find(
         field => fields?.[field.propString]
       );
@@ -514,13 +523,14 @@ const handleSubmit = useDebounceFn(() => {
         invalidField?.$el?.closest<HTMLElement>("[data-config-tab]")?.dataset
           .configTab;
       if (tab) activeTab.value = tab;
-      await nextTick();
-      invalidField?.$el?.scrollIntoView({ block: "center" });
-      invalidField?.$el
-        ?.querySelector<HTMLElement>(
-          'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex="0"]'
-        )
-        ?.focus({ preventScroll: true });
+      nextTick(() => {
+        invalidField?.$el?.scrollIntoView({ block: "center" });
+        invalidField?.$el
+          ?.querySelector<HTMLElement>(
+            'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex="0"]'
+          )
+          ?.focus({ preventScroll: true });
+      });
       return;
     }
     loading.value = 1;
@@ -531,19 +541,20 @@ const handleSubmit = useDebounceFn(() => {
     } else {
       data.customFrpcPath = "";
     }
-    // Compare the saved form against this snapshot on success so edits made
-    // while the save was in flight still count as unsaved changes.
+    // Build the comparison snapshot before sending so closing the drawer while
+    // the request is in flight does not warn; edits made afterwards still do.
     submittedSnapshot = JSON.stringify([
       { ...formData.value, instanceName: data.instanceName.trim() },
       frpcSource.value
     ]);
+    evaluateFormDirty();
     send(ipcRouters.SERVER.saveConfig, {
       ...data,
       name: data.instanceName.trim(),
       autoStart: data.autoStart
     });
   });
-}, 300);
+};
 
 const handleKeydown = (e: KeyboardEvent) => {
   if (!drawerVisible.value) return;
@@ -628,6 +639,7 @@ watch(
     hydratingForm = true;
     formDirty.value = false;
     submittedSnapshot = null;
+    saveInFlight = false;
     newMetadata.key = "";
     newMetadata.value = "";
     newOidcParam.key = "";
@@ -684,10 +696,15 @@ onMounted(() => {
         }
       }
       loading.value = 0;
+      submittedSnapshot = null;
+      saveInFlight = false;
       cleanSnapshot = serializeForm();
       formDirty.value = false;
       nextTick(() => {
         hydratingForm = false;
+        // Adopt the settled form state: widgets may normalize values on mount.
+        cleanSnapshot = serializeForm();
+        evaluateFormDirty();
       });
     })
   );
@@ -698,27 +715,32 @@ onMounted(() => {
   // });
 
   listenerCleanups.push(
-    on(ipcRouters.SERVER.saveConfig, () => {
-      ElMessage({
-        type: "success",
-        message: t("config.message.saveSuccess")
-      });
-      loading.value = 0;
-      const savedSnapshot = submittedSnapshot;
-      submittedSnapshot = null;
-      formData.value.instanceName = formData.value.instanceName.trim();
-      const currentSnapshot = serializeForm();
-      if (savedSnapshot !== null) {
-        if (savedSnapshot === currentSnapshot) {
-          cleanSnapshot = currentSnapshot;
-          formDirty.value = false;
-        } else {
-          // Edits arrived while the save was in flight; keep warning on close.
-          formDirty.value = true;
-        }
+    on(
+      ipcRouters.SERVER.saveConfig,
+      () => {
+        ElMessage({
+          type: "success",
+          message: t("config.message.saveSuccess")
+        });
+        loading.value = 0;
+        saveInFlight = false;
+        const savedSnapshot = submittedSnapshot;
+        submittedSnapshot = null;
+        formData.value.instanceName = formData.value.instanceName.trim();
+        // The submitted state is what was persisted; adopt it as the baseline
+        // so edits made during the request still count as unsaved.
+        if (savedSnapshot !== null) cleanSnapshot = savedSnapshot;
+        evaluateFormDirty();
+        tunnelStore.refreshTunnels();
+      },
+      (_bizCode: string, message: string) => {
+        loading.value = 0;
+        saveInFlight = false;
+        submittedSnapshot = null;
+        evaluateFormDirty();
+        ElMessage({ type: "error", message });
       }
-      tunnelStore.refreshTunnels();
-    })
+    )
   );
 
   listenerCleanups.push(
@@ -1196,90 +1218,6 @@ onUnmounted(() => {
                       />
                     </el-form-item>
                   </el-col>
-                  <el-col :span="24">
-                    <div class="metadatas-head">
-                      <div class="h2 mt-4">
-                        {{
-                          t(
-                            "config.form.authOidc.additionalEndpointParams.label"
-                          )
-                        }}
-                      </div>
-                      <p class="metadatas-hint">
-                        {{
-                          t(
-                            "config.form.authOidc.additionalEndpointParams.description"
-                          )
-                        }}
-                      </p>
-                    </div>
-                    <div class="metadatas-panel">
-                      <div
-                        v-for="[key, value] in oidcParamEntries"
-                        :key="key"
-                        class="metadatas-row"
-                      >
-                        <span class="metadatas-row__key" :title="key">
-                          {{ key }}
-                        </span>
-                        <el-input
-                          :model-value="metadataValue(value)"
-                          :placeholder="
-                            t('config.form.metadatas.valuePlaceholder')
-                          "
-                          :aria-label="
-                            t('config.form.metadatas.valueLabel', { key })
-                          "
-                          @update:model-value="
-                            formData.auth.oidc.additionalEndpointParams[key] =
-                              $event
-                          "
-                        />
-                        <el-button
-                          text
-                          type="danger"
-                          class="metadatas-row__remove"
-                          :title="t('config.form.metadatas.remove')"
-                          :aria-label="t('config.form.metadatas.remove')"
-                          @click="removeOidcParam(key)"
-                        >
-                          <IconifyIconOffline icon="delete-rounded" />
-                        </el-button>
-                      </div>
-                      <p
-                        v-if="oidcParamEntries.length === 0"
-                        class="metadatas-empty"
-                      >
-                        {{
-                          t(
-                            "config.form.authOidc.additionalEndpointParams.empty"
-                          )
-                        }}
-                      </p>
-                      <div class="metadatas-row metadatas-row--new">
-                        <el-input
-                          v-model="newOidcParam.key"
-                          :placeholder="
-                            t('config.form.metadatas.keyPlaceholder')
-                          "
-                          :aria-label="t('config.form.metadatas.newKeyLabel')"
-                          @keyup.enter="addOidcParam"
-                        />
-                        <el-input
-                          v-model="newOidcParam.value"
-                          :placeholder="
-                            t('config.form.metadatas.valuePlaceholder')
-                          "
-                          :aria-label="t('config.form.metadatas.newValueLabel')"
-                          @keyup.enter="addOidcParam"
-                        />
-                        <el-button plain type="primary" @click="addOidcParam">
-                          <IconifyIconOffline class="mr-1" icon="add" />
-                          {{ t("config.form.metadatas.add") }}
-                        </el-button>
-                      </div>
-                    </div>
-                  </el-col>
                 </template>
                 <el-col :span="24">
                   <el-form-item
@@ -1343,38 +1281,83 @@ onUnmounted(() => {
                     />
                   </el-form-item>
                 </el-col>
-                <el-col v-if="formData.multiuser" :span="12">
-                  <el-form-item
-                    :label="t('config.form.metadatasToken.label')"
-                    prop="metadatas.token"
-                  >
-                    <template #label>
-                      <div class="flex items-center mr-1 h-full">
-                        <el-popover width="300" placement="top" trigger="hover">
-                          <template #default>
-                            {{ t("config.popover.frpParameter") }}:<span
-                              class="font-black text-primary"
-                              >metadatas.token</span
-                            >
-                          </template>
-                          <template #reference>
-                            <IconifyIconOffline
-                              class="text-base"
-                              color="var(--app-primary-text)"
-                              icon="info"
-                            />
-                          </template>
-                        </el-popover>
-                      </div>
-                      {{ t("config.form.metadatasToken.label") }}
-                    </template>
-                    <el-input
-                      v-model="formData.metadatas.token"
-                      :placeholder="t('config.form.metadatasToken.placeholder')"
-                      type="password"
-                      :show-password="true"
-                    />
-                  </el-form-item>
+                <el-col v-if="formData.auth.method === 'oidc'" :span="24">
+                  <div class="metadatas-head">
+                    <div class="h2 mt-4">
+                      {{
+                        t("config.form.authOidc.additionalEndpointParams.label")
+                      }}
+                    </div>
+                    <p class="metadatas-hint">
+                      {{
+                        t(
+                          "config.form.authOidc.additionalEndpointParams.description"
+                        )
+                      }}
+                    </p>
+                  </div>
+                  <div class="metadatas-panel">
+                    <div
+                      v-for="[key, value] in oidcParamEntries"
+                      :key="key"
+                      class="metadatas-row"
+                    >
+                      <span class="metadatas-row__key" :title="key">
+                        {{ key }}
+                      </span>
+                      <el-input
+                        :model-value="metadataValue(value)"
+                        :placeholder="
+                          t('config.form.metadatas.valuePlaceholder')
+                        "
+                        :aria-label="
+                          t('config.form.metadatas.valueLabel', { key })
+                        "
+                        @update:model-value="
+                          formData.auth.oidc.additionalEndpointParams[key] =
+                            $event
+                        "
+                      />
+                      <el-button
+                        text
+                        type="danger"
+                        class="metadatas-row__remove"
+                        :title="t('config.form.metadatas.remove')"
+                        :aria-label="t('config.form.metadatas.remove')"
+                        @click="removeOidcParam(key)"
+                      >
+                        <IconifyIconOffline icon="delete-rounded" />
+                      </el-button>
+                    </div>
+                    <p
+                      v-if="oidcParamEntries.length === 0"
+                      class="metadatas-empty"
+                    >
+                      {{
+                        t("config.form.authOidc.additionalEndpointParams.empty")
+                      }}
+                    </p>
+                    <div class="metadatas-row metadatas-row--new">
+                      <el-input
+                        v-model="newOidcParam.key"
+                        :placeholder="t('config.form.metadatas.keyPlaceholder')"
+                        :aria-label="t('config.form.metadatas.newKeyLabel')"
+                        @keyup.enter="addOidcParam"
+                      />
+                      <el-input
+                        v-model="newOidcParam.value"
+                        :placeholder="
+                          t('config.form.metadatas.valuePlaceholder')
+                        "
+                        :aria-label="t('config.form.metadatas.newValueLabel')"
+                        @keyup.enter="addOidcParam"
+                      />
+                      <el-button plain type="primary" @click="addOidcParam">
+                        <IconifyIconOffline class="mr-1" icon="add" />
+                        {{ t("config.form.metadatas.add") }}
+                      </el-button>
+                    </div>
+                  </div>
                 </el-col>
                 <el-col :span="24">
                   <div class="metadatas-head">

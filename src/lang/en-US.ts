@@ -651,15 +651,10 @@ export default {
         label: "Multi-user",
         requireMessage: "Please select whether to enable multi-user"
       },
-      metadatasToken: {
-        label: "User Token",
-        requireMessage: "Please enter user token",
-        placeholder: "Please enter user token"
-      },
       metadatas: {
         label: "Custom Metadata",
         description:
-          "Key/value pairs passed to frps through the [metadatas] table. In multi-user mode, token is configured above.",
+          "Key/value pairs passed to frps through the [metadatas] table.",
         keyPlaceholder: "Key",
         valuePlaceholder: "Value",
         valueLabel: "Value for {key}",
@@ -669,8 +664,7 @@ export default {
         remove: "Remove metadata",
         empty: "No custom metadata",
         keyRequired: "Please enter a metadata key",
-        keyDuplicate: "This metadata key already exists",
-        keyReserved: "In multi-user mode, token is configured above"
+        keyDuplicate: "This metadata key already exists"
       },
       authMethod: {
         label: "Auth Method",

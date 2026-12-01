@@ -437,15 +437,9 @@ export default {
         label: "多使用者",
         requireMessage: "請選擇是否啟用多使用者"
       },
-      metadatasToken: {
-        label: "使用者權杖",
-        requireMessage: "請輸入使用者權杖",
-        placeholder: "請輸入使用者權杖"
-      },
       metadatas: {
         label: "自訂中繼資料",
-        description:
-          "透過 [metadatas] 表傳送給 frps 的鍵值對。多使用者模式下，權杖請在上方設定。",
+        description: "透過 [metadatas] 表傳送給 frps 的鍵值對。",
         keyPlaceholder: "鍵",
         valuePlaceholder: "值",
         valueLabel: "{key} 的值",
@@ -455,8 +449,7 @@ export default {
         remove: "移除中繼資料",
         empty: "沒有自訂中繼資料",
         keyRequired: "請輸入中繼資料鍵",
-        keyDuplicate: "此中繼資料鍵已存在",
-        keyReserved: "多使用者模式下，權杖請在上方設定"
+        keyDuplicate: "此中繼資料鍵已存在"
       },
       authMethod: {
         label: "驗證方式",

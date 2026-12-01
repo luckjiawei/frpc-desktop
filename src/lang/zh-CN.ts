@@ -606,15 +606,9 @@ export default {
         label: "多用户",
         requireMessage: "请选择是否开启多用户"
       },
-      metadatasToken: {
-        label: "用户令牌",
-        requireMessage: "请输入多用户令牌",
-        placeholder: "请输入多用户令牌"
-      },
       metadatas: {
         label: "自定义元数据",
-        description:
-          "通过 [metadatas] 表原样传递给 frps 的键值对；多用户模式下 token 键请在上方配置。",
+        description: "通过 [metadatas] 表原样传递给 frps 的键值对。",
         keyPlaceholder: "键",
         valuePlaceholder: "值",
         valueLabel: "{key} 的值",
@@ -624,8 +618,7 @@ export default {
         remove: "删除元数据",
         empty: "暂无自定义元数据",
         keyRequired: "请输入元数据键",
-        keyDuplicate: "该元数据键已存在",
-        keyReserved: "多用户模式下 token 键请在上方配置"
+        keyDuplicate: "该元数据键已存在"
       },
       authMethod: {
         label: "验证方式",

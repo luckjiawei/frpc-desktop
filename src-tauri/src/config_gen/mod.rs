@@ -274,8 +274,8 @@ impl ConfigGenerator {
 
         // Custom metadata required by some frps plugins, such as an instance ID.
         // frpc expects a string map, so coerce stored non-string values to text
-        // instead of dropping them. The empty default token is only a UI
-        // placeholder unless multi-user mode explicitly uses it.
+        // instead of dropping them. Older configs may still carry the empty
+        // default token; keep it only when multi-user mode explicitly uses it.
         let metadatas: toml::map::Map<String, toml::Value> = server
             .metadatas
             .iter()
