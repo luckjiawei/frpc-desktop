@@ -3,9 +3,11 @@ mod mdns;
 mod merge;
 mod neighbors;
 mod os;
+mod ports;
 mod probe;
 mod sockets;
 mod ssdp;
+mod tls;
 
 use crate::models::{ApiResponse, DiscoverySnapshot, DiscoverySource};
 use interfaces::Scope;
@@ -24,7 +26,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const TOTAL_WINDOW: Duration = Duration::from_secs(15);
+/// Passive collection (mDNS + SSDP + ARP table) runs in this window; the two
+/// multicast collectors get 1.5s each and run in parallel.
+const COLLECT_WINDOW: Duration = Duration::from_secs(2);
+/// Probe budget for the default quick scan. The scan ends as soon as the last
+/// planned probe finishes, so this is a ceiling, not a wait.
+const PROBE_BUDGET: Duration = Duration::from_secs(8);
+/// Budget for a user-triggered deep scan of a single host.
+const DEEP_PROBE_BUDGET: Duration = Duration::from_secs(60);
 const ACTIVATION_WINDOW: Duration = Duration::from_secs(15);
 const EVENT_PERIOD: Duration = Duration::from_millis(500);
 const CHANNEL_CAPACITY: usize = 2048;
@@ -75,6 +84,10 @@ struct ScanTask {
     activated: std::sync::atomic::AtomicBool,
     created: tokio::time::Instant,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Port tier for this scan; the default quick scan uses Top-100.
+    tier: ports::Tier,
+    /// Deep scan target: when set, only this host is probed.
+    target: Option<std::net::IpAddr>,
 }
 #[derive(Default)]
 pub struct DiscoveryManager {
@@ -161,6 +174,8 @@ impl DiscoveryManager {
             activated: std::sync::atomic::AtomicBool::new(false),
             created: tokio::time::Instant::now(),
             worker: Mutex::new(None),
+            tier: ports::Tier::Top100,
+            target: None,
         }));
         Ok(snapshot)
     }
@@ -337,7 +352,17 @@ async fn monitor_network(task: Arc<ScanTask>) {
     }
 }
 async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, task: Arc<ScanTask>) {
-    let deadline = tokio::time::Instant::now() + TOTAL_WINDOW;
+    let mut options = probe::Options::from_env();
+    options.tier = task.tier;
+    if task.target.is_some() {
+        options.tier = ports::Tier::All;
+    }
+    options.budget = if options.tier == ports::Tier::All {
+        DEEP_PROBE_BUDGET
+    } else {
+        PROBE_BUDGET
+    };
+    let deadline = tokio::time::Instant::now() + COLLECT_WINDOW + options.budget;
     let (tx, mut rx) = mpsc::channel::<Observation>(CHANNEL_CAPACITY);
     let mut cancel = task.cancel.subscribe();
     let monitor = tokio::spawn(monitor_network(task.clone()));
@@ -368,8 +393,7 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
         source_cancel,
     ));
     drop(tx);
-    let collect_deadline =
-        (tokio::time::Instant::now() + Duration::from_millis(5500)).min(deadline);
+    let collect_deadline = (tokio::time::Instant::now() + COLLECT_WINDOW).min(deadline);
     let mut completed = 0;
     let mut last_emit = tokio::time::Instant::now();
     let mut timed_out = false;
@@ -418,7 +442,12 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
                 manager.emit(&app, &snapshot);
             }
         }
-        let future = probe::run(task.scope.clone(), &task.snapshot, task.cancel.subscribe());
+        let future = probe::run(
+            task.scope.clone(),
+            &task.snapshot,
+            task.cancel.subscribe(),
+            options,
+        );
         tokio::pin!(future);
         tokio::select! {
             _ = &mut future => {}
@@ -526,7 +555,8 @@ mod tests {
         let snapshot = new_snapshot("test", &scope);
         assert_eq!(snapshot.budget.candidate_addresses, 0);
         assert_eq!(snapshot.status, "pending");
-        assert_eq!(TOTAL_WINDOW, Duration::from_secs(15));
+        assert_eq!(COLLECT_WINDOW, Duration::from_secs(2));
+        assert_eq!(PROBE_BUDGET, Duration::from_secs(8));
         assert_eq!(EVENT_PERIOD, Duration::from_millis(500));
         assert_eq!(ACTIVATION_WINDOW, Duration::from_secs(15));
     }

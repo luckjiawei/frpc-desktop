@@ -130,6 +130,16 @@ pub fn parse_http_server(head: &str) -> Option<String> {
     })
 }
 
+/// Page title from an HTTP response: the cheapest hint about what a device is
+/// ("Synology DiskStation", "CUPS", "MERCURY router").
+pub fn parse_http_title(head: &str) -> Option<String> {
+    let lower = head.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open = start + lower[start..].find('>')? + 1;
+    let end = open + lower[open..].find("</title>")?;
+    sanitize(head.get(open..end)?, 80)
+}
+
 /// Device software clues that name an operating system directly.
 pub fn parse_ssh_banner(banner: &str) -> Option<(&'static str, &'static str, &'static str)> {
     let lower = banner.to_ascii_lowercase();
@@ -204,6 +214,18 @@ fn has_port(device: &DiscoveredDevice, port: u16) -> bool {
 pub fn finalize(device: &mut DiscoveredDevice) {
     let signals: DiscoverySignals = device.signals.clone();
     let mut evidence = Vec::new();
+
+    // Answers the device gave about itself, kept as evidence even when they do
+    // not name an operating system.
+    if let Some(cn) = signals.tls.as_deref() {
+        evidence.push(ev("tls", cn.to_string()));
+    }
+    if let Some(title) = signals.http_title.as_deref() {
+        evidence.push(ev("httpTitle", title.to_string()));
+    }
+    if let Some(vnc) = signals.vnc.as_deref() {
+        evidence.push(ev("vnc", vnc.to_string()));
+    }
 
     if let Some((major, minor, build)) = signals.smb {
         if major == 10 || major == 6 {
@@ -391,6 +413,16 @@ mod tests {
         item.services = vec![service(3389, "refused")];
         finalize(&mut item);
         assert!(item.os.is_none());
+    }
+
+    #[test]
+    fn http_title_is_bounded_and_optional() {
+        assert_eq!(
+            parse_http_title("HTTP/1.1 200 OK\r\n\r\n<html><title> Synology DiskStation </title>"),
+            Some("Synology DiskStation".into())
+        );
+        assert_eq!(parse_http_title("<html><body>no title</body>"), None);
+        assert_eq!(parse_http_title("<title></title>"), None);
     }
 
     #[test]

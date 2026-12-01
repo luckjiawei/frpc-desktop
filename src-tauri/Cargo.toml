@@ -40,6 +40,10 @@ rfd = "0.15"
 futures-util = "0.3"
 netdev = { version = "0.47", default-features = false, features = ["gateway"] }
 socket2 = { version = "0.6", features = ["all"] }
+# TLS certificates are read for device identity only (443/8443). Both crates
+# are already in the dependency tree through reqwest (MIT/Apache-2.0).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

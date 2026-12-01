@@ -217,7 +217,9 @@ async fn family(
         return Err("addressFamilyUnavailable");
     }
     let (socket, destination) = sockets::udp(scope, ipv6, true).map_err(|_| "socketUnavailable")?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Answers arrive in well under a second on a quiet LAN; 1.5s keeps the
+    // passive phase inside the 2s collection window.
+    let deadline = Instant::now() + Duration::from_millis(1500);
     let mut queries = HashSet::new();
     let mut types: HashSet<String> = BASE_TYPES.iter().map(|s| s.to_string()).collect();
     let mut cache: HashMap<String, (Record, Instant)> = HashMap::new();

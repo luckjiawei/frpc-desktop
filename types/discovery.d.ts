@@ -91,6 +91,7 @@ type DiscoverySnapshot = {
   }[];
   budget: {
     candidateAddresses: number;
+    probesPlanned: number;
     probesStarted: number;
     probesCompleted: number;
     rejectedAddresses: number;

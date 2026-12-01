@@ -86,8 +86,13 @@ pub struct DiscoveryOs {
 pub struct DiscoverySignals {
     pub ssh: Option<String>,
     pub http: Option<String>,
+    pub http_title: Option<String>,
     pub smb: Option<(u8, u8, u16)>,
     pub ssdp: Option<String>,
+    /// Subject of the TLS certificate on 443/8443, as "O=..., CN=...".
+    pub tls: Option<String>,
+    /// Version line from a VNC server on 5900.
+    pub vnc: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +124,8 @@ pub struct DiscoverySource {
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryBudget {
     pub candidate_addresses: usize,
+    /// Probes planned for this scan, so the UI can show "x / y".
+    pub probes_planned: usize,
     pub probes_started: usize,
     pub probes_completed: usize,
     pub rejected_addresses: usize,

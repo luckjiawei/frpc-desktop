@@ -67,7 +67,7 @@ export default {
     scope: "当前网络：{name}",
     coverage:
       "仅对选定局域网进行一轮有限发现，通过公告、邻居记录与常用 TCP 端口检查获取线索。休眠设备、被隔离的客户端或未公告的服务可能无法发现，结果仅保存在内存中。",
-    probes: "TCP 检查：{completed} / {started} · 候选地址：{addresses}",
+    probes: "TCP 检查：{completed} / {planned} · 候选地址：{addresses}",
     noScopes: "未找到活动的局域网网卡",
     noResults: "本轮未发现设备或服务",
     noMatches: "没有匹配当前筛选条件的结果",

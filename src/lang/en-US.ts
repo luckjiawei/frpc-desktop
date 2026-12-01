@@ -72,7 +72,7 @@ export default {
     coverage:
       "One limited scan of the selected local network. Announcements, neighbor records and common TCP checks may miss sleeping devices, isolated clients or unadvertised services. Results are kept only in memory.",
     probes:
-      "TCP checks: {completed} / {started} · Candidate addresses: {addresses}",
+      "TCP checks: {completed} / {planned} · Candidate addresses: {addresses}",
     noScopes: "No active local network interface",
     noResults: "No devices or services found in this scan",
     noMatches: "No results match these filters",
