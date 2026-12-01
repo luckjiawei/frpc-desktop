@@ -148,6 +148,7 @@ export default {
     sources: {
       mdns: "mDNS / DNS-SD",
       ssdp: "SSDP",
+      active: "Active probe",
       neighbor: "Neighbor table",
       tcpProbe: "TCP check",
       tcp: "TCP check",

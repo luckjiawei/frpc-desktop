@@ -7,8 +7,7 @@ pub async fn collect(
     tx: mpsc::Sender<Observation>,
     cancel: watch::Receiver<bool>,
 ) -> SourceReport {
-    let result = platform(&scope, cancel).await;
-    match result {
+    let result = platform(&scope, cancel).await;    match result {
         Ok((entries, limited)) => {
             let mut limited = limited;
             for (address, stale) in entries {
@@ -40,6 +39,15 @@ pub async fn collect(
             reason: Some(reason),
         },
     }
+}
+
+/// The system neighbor table. The active sweep calls this after its ARP pass
+/// to turn link-layer replies into liveness without collecting twice.
+pub async fn table(
+    scope: &Scope,
+    cancel: watch::Receiver<bool>,
+) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+    platform(scope, cancel).await
 }
 
 #[cfg(not(target_os = "windows"))]

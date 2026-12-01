@@ -134,6 +134,7 @@ export default {
     sources: {
       mdns: "mDNS / DNS-SD",
       ssdp: "SSDP",
+      active: "主动探测",
       neighbor: "邻居表",
       tcpProbe: "TCP 检查",
       tcp: "TCP 检查",

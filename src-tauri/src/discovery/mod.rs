@@ -7,6 +7,7 @@ mod ports;
 mod probe;
 mod sockets;
 mod ssdp;
+mod sweep;
 mod tls;
 
 use crate::models::{ApiResponse, DiscoverySnapshot, DiscoverySource};
@@ -30,8 +31,10 @@ use uuid::Uuid;
 /// multicast collectors get 1.5s each and run in parallel.
 const COLLECT_WINDOW: Duration = Duration::from_secs(2);
 /// Probe budget for the default quick scan. The scan ends as soon as the last
-/// planned probe finishes, so this is a ceiling, not a wait.
-const PROBE_BUDGET: Duration = Duration::from_secs(8);
+/// planned probe finishes, so this is a ceiling, not a wait. Together with
+/// COLLECT_WINDOW this keeps a full /24 inside the 8s acceptance line: dead
+/// addresses never reach this phase because the active sweep drops them.
+const PROBE_BUDGET: Duration = Duration::from_secs(5);
 /// Budget for a user-triggered deep scan of a single host.
 const DEEP_PROBE_BUDGET: Duration = Duration::from_secs(60);
 const ACTIVATION_WINDOW: Duration = Duration::from_secs(15);
@@ -329,7 +332,7 @@ fn new_snapshot(request_id: &str, scope: &Scope) -> DiscoverySnapshot {
         started_at: now.clone(),
         updated_at: now,
         devices: vec![],
-        sources: ["mdns", "ssdp", "neighbor"]
+        sources: ["mdns", "ssdp", "neighbor", "active"]
             .iter()
             .map(|source| DiscoverySource {
                 source: (*source).into(),
@@ -390,6 +393,13 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
     workers.spawn(neighbors::collect(
         task.scope.clone(),
         tx.clone(),
+        source_cancel.clone(),
+    ));
+    // Active /24 discovery runs beside the passive collectors so its result is
+    // in the snapshot before the port scan plans its work.
+    workers.spawn(sweep::sweep(
+        task.scope.clone(),
+        tx.clone(),
         source_cancel,
     ));
     drop(tx);
@@ -409,7 +419,7 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
           None=>receiving=false,
          },
         }
-        if completed == 3 {
+        if completed == 4 {
             break;
         }
     }
@@ -569,7 +579,8 @@ mod tests {
         assert_eq!(snapshot.budget.candidate_addresses, 0);
         assert_eq!(snapshot.status, "pending");
         assert_eq!(COLLECT_WINDOW, Duration::from_secs(2));
-        assert_eq!(PROBE_BUDGET, Duration::from_secs(8));
+        assert_eq!(PROBE_BUDGET, Duration::from_secs(5));
+        assert!(COLLECT_WINDOW + PROBE_BUDGET <= Duration::from_secs(8));
         assert_eq!(EVENT_PERIOD, Duration::from_millis(500));
         assert_eq!(ACTIVATION_WINDOW, Duration::from_secs(15));
     }
