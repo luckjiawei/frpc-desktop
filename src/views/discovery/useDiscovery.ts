@@ -22,6 +22,8 @@ export function useDiscovery() {
   const scopeId = ref("");
   const snapshot = ref<DiscoverySnapshot | null>(null);
   const busy = ref(false);
+  /** Address of the running single-host deep scan, empty for a network scan. */
+  const deepTarget = ref("");
   const stale = ref(true);
   const error = ref("");
   const networkChanged = ref(false);
@@ -124,15 +126,20 @@ export function useDiscovery() {
       });
   }
 
-  async function start(token: number) {
+  async function start(token: number, target = "") {
     if (disposed || token !== generation || !scopeId.value) return;
     await ready;
     if (disposed || token !== generation || cancelRequested) return;
-    const value = await call<DiscoverySnapshot>(ipcRouters.DISCOVERY.start, {
-      requestId: requestId(),
-      scopeId: scopeId.value,
-      networkVersion
-    });
+    deepTarget.value = target;
+    const value = await call<DiscoverySnapshot>(
+      target ? ipcRouters.DISCOVERY.startDeep : ipcRouters.DISCOVERY.start,
+      {
+        requestId: requestId(),
+        scopeId: scopeId.value,
+        networkVersion,
+        ...(target ? { target } : {})
+      }
+    );
     active = {
       scanId: value.scanId,
       scopeId: value.scopeId,
@@ -203,7 +210,7 @@ export function useDiscovery() {
       value.defaultScopeId ||
       "";
     await restore(token);
-    await start(token);
+    await start(token, deepTarget.value);
   }
 
   function reloadNetwork() {
@@ -223,22 +230,30 @@ export function useDiscovery() {
     });
   }
 
-  function restart(reload = false) {
+  function restart(reload = false, target = "") {
     stale.value = true;
     networkChanged.value = false;
     networkReloads = 0;
+    deepTarget.value = target;
     enqueue(async token => {
       await stopActive(token);
       if (disposed || token !== generation) return;
       if (reload || scopes.value.length === 0) await loadScopes(token);
-      else await start(token);
+      else await start(token, target);
     });
   }
 
   function selectScope(value: string) {
     scopeId.value = value;
     snapshot.value = null;
+    deepTarget.value = "";
     restart();
+  }
+
+  /** Scans every port of a single host; the user asks for this explicitly. */
+  function deepScan(target: string) {
+    if (busy.value || !target) return;
+    restart(false, target);
   }
 
   function stop() {
@@ -342,7 +357,9 @@ export function useDiscovery() {
     networkChanged,
     elapsed,
     now,
+    deepTarget,
     restart,
+    deepScan,
     selectScope,
     stop
   };

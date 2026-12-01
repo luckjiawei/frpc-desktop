@@ -36,6 +36,24 @@ export default {
       recreateHint: "用当前端口重新创建代理",
       mappedNote: "“已映射”表示这台主机的这个端口已经有一条代理配置指向它，重复创建会产生冲突。",
       osNote: "系统信息来自设备自身应答，仅供参考。",
+      identity: "设备身份",
+      vendor: "厂商",
+      category: "类型",
+      mac: "MAC 地址",
+      insufficient: "依据不足",
+      deepScan: "深度扫描全部端口",
+      deepScanHint:
+        "只扫这一台，65,535 个端口，可能持续数十秒；随时可以停止。",
+      deepScanning: "正在深度扫描 {address}",
+      categoryName: {
+        router: "路由器",
+        nas: "NAS / 存储",
+        printer: "打印机",
+        media: "影音设备",
+        computer: "电脑",
+        iot: "智能家居",
+        network: "网络设备"
+      },
       more: "更多选项",
       confidence: {
         high: "较可靠",
@@ -48,6 +66,13 @@ export default {
         smb: "SMB 协商",
         ssdp: "设备公告",
         ports: "端口组合",
+        oui: "MAC 厂商前缀",
+        mac: "MAC 地址",
+        announcedVendor: "名称中的厂商",
+        mdns: "mDNS 服务类型",
+        port: "端口线索",
+        httpTitle: "网页标题",
+        tls: "证书信息",
         other: "其他线索"
       }
     },

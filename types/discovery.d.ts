@@ -1,5 +1,5 @@
 type DiscoveryTransport = "tcp" | "udp";
-type DiscoverySource = "mdns" | "ssdp" | "neighbor";
+type DiscoverySource = "mdns" | "ssdp" | "neighbor" | "active";
 type DiscoveryStatus =
   | "pending"
   | "running"
@@ -71,6 +71,10 @@ type DiscoveredDevice = {
   services: DiscoveredService[];
   expiresAt: string | null;
   expired: boolean;
+  mac: string | null;
+  vendor: string | null;
+  category: string | null;
+  evidence: DiscoveryOsEvidence[];
   os: DiscoveryOs | null;
 };
 type DiscoverySnapshot = {

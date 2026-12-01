@@ -114,6 +114,7 @@ async fn family(
                     ttl: Some(ad.ttl),
                     service: None,
                     os_hint: ad.server,
+                    mac: None,
                 })
                 .is_err()
             {

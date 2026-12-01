@@ -71,7 +71,7 @@ pub fn targets(scope: &Scope) -> Vec<Ipv4Addr> {
     out
 }
 
-fn observe(address: IpAddr) -> Observation {
+fn observe(address: IpAddr, mac: Option<String>) -> Observation {
     Observation {
         address,
         name: String::new(),
@@ -79,6 +79,7 @@ fn observe(address: IpAddr) -> Observation {
         ttl: None,
         service: None,
         os_hint: None,
+        mac,
     }
 }
 
@@ -115,7 +116,7 @@ pub async fn sweep(
     match neighbors::table(&scope, cancel.clone()).await {
         Ok((entries, arp_limited)) => {
             limited |= arp_limited;
-            for (address, _stale) in entries {
+            for (address, _stale, mac) in entries {
                 let IpAddr::V4(address) = address else {
                     continue;
                 };
@@ -123,7 +124,7 @@ pub async fn sweep(
                     continue;
                 }
                 found.push(address);
-                emit(&tx, IpAddr::V4(address), &mut limited).await;
+                emit(&tx, IpAddr::V4(address), mac, &mut limited).await;
             }
         }
         Err(_) => limited = true,
@@ -145,7 +146,9 @@ pub async fn sweep(
         }
         while let Some((address, alive)) = probes.next().await {
             if alive {
-                emit(&tx, IpAddr::V4(address), &mut limited).await;
+                // A TCP answer proves the host is up but says nothing about
+                // its link-layer address, so the MAC stays empty.
+                emit(&tx, IpAddr::V4(address), None, &mut limited).await;
             }
         }
     }
@@ -190,8 +193,13 @@ fn socket2_of(socket: &std::net::UdpSocket) -> socket2::Socket {
     unsafe { socket2::Socket::from_raw_fd(duplicated) }
 }
 
-async fn emit(tx: &mpsc::Sender<Observation>, address: IpAddr, limited: &mut bool) {
-    if tx.try_send(observe(address)).is_err() {
+async fn emit(
+    tx: &mpsc::Sender<Observation>,
+    address: IpAddr,
+    mac: Option<String>,
+    limited: &mut bool,
+) {
+    if tx.try_send(observe(address, mac)).is_err() {
         *limited = true;
     }
 }

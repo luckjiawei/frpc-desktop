@@ -1,8 +1,10 @@
-pub mod interfaces;
+mod identify;
+mod interfaces;
 mod mdns;
 mod merge;
 mod neighbors;
 mod os;
+mod oui;
 mod ports;
 mod probe;
 mod sockets;
@@ -109,11 +111,42 @@ impl DiscoveryManager {
         }
         interfaces::public(&scopes, &version)
     }
+    /// Network scan: the whole scope, quick tier unless the caller asks for a
+    /// heavier one. `target` is only used by the single-host deep scan.
     pub async fn start(
         &self,
         request_id: &str,
         scope_id_value: &str,
         version: &str,
+    ) -> Result<DiscoverySnapshot, &'static str> {
+        self.start_with(request_id, scope_id_value, version, ports::Tier::Top100, None)
+            .await
+    }
+
+    /// Single-host deep scan. Only reachable from a device card, and only for
+    /// an address that belongs to the selected scope: the UI cannot ask for an
+    /// arbitrary target.
+    pub async fn start_deep(
+        &self,
+        request_id: &str,
+        scope_id_value: &str,
+        version: &str,
+        target: std::net::IpAddr,
+    ) -> Result<DiscoverySnapshot, &'static str> {
+        if !matches!(target, std::net::IpAddr::V4(_)) {
+            return Err("invalidArguments");
+        }
+        self.start_with(request_id, scope_id_value, version, ports::Tier::All, Some(target))
+            .await
+    }
+
+    async fn start_with(
+        &self,
+        request_id: &str,
+        scope_id_value: &str,
+        version: &str,
+        tier: ports::Tier,
+        target: Option<std::net::IpAddr>,
     ) -> Result<DiscoverySnapshot, &'static str> {
         if !valid_request_id(request_id) {
             return Err("invalidArguments");
@@ -138,6 +171,11 @@ impl DiscoveryManager {
         scope.public.scope_id = scope_id_value.into();
         scope.public.network_version = version.into();
         let scope = scope.clone();
+        if let Some(target) = target {
+            if !scope.allows(target) {
+                return Err("invalidArguments");
+            }
+        }
         let mut slot = self.task.lock().await;
         if slot.as_ref().is_some_and(|task| {
             !task.activated.load(Ordering::SeqCst) && task.created.elapsed() >= ACTIVATION_WINDOW
@@ -164,6 +202,24 @@ impl DiscoveryManager {
             return Err("busy");
         }
         let mut snapshot = new_snapshot(request_id, &scope);
+        // A deep scan starts from a host card that came out of an earlier
+        // round, so the card is carried over instead of vanishing when this
+        // round's passive sources stay quiet about the host.
+        if let Some(target) = target {
+            merge::observe(
+                &mut snapshot,
+                &scope,
+                merge::Observation {
+                    address: target,
+                    name: String::new(),
+                    source: "active",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    mac: None,
+                },
+            );
+        }
         let scan_id = Uuid::new_v4().to_string();
         snapshot.scan_id = scan_id;
         let (cancel, _) = watch::channel(false);
@@ -177,8 +233,8 @@ impl DiscoveryManager {
             activated: std::sync::atomic::AtomicBool::new(false),
             created: tokio::time::Instant::now(),
             worker: Mutex::new(None),
-            tier: ports::Tier::Top100,
-            target: None,
+            tier,
+            target,
         }));
         Ok(snapshot)
     }
@@ -357,6 +413,7 @@ async fn monitor_network(task: Arc<ScanTask>) {
 async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, task: Arc<ScanTask>) {
     let mut options = probe::Options::from_env();
     options.tier = task.tier;
+    options.target = task.target;
     if task.target.is_some() {
         options.tier = ports::Tier::All;
     }
@@ -396,12 +453,18 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
         source_cancel.clone(),
     ));
     // Active /24 discovery runs beside the passive collectors so its result is
-    // in the snapshot before the port scan plans its work.
-    workers.spawn(sweep::sweep(
-        task.scope.clone(),
-        tx.clone(),
-        source_cancel,
-    ));
+    // in the snapshot before the port scan plans its work. A single-host deep
+    // scan knows its target already, so the /24 pass would only waste time.
+    let expected_sources = if task.target.is_some() {
+        3
+    } else {
+        workers.spawn(sweep::sweep(
+            task.scope.clone(),
+            tx.clone(),
+            source_cancel,
+        ));
+        4
+    };
     drop(tx);
     let collect_deadline = (tokio::time::Instant::now() + COLLECT_WINDOW).min(deadline);
     let mut completed = 0;
@@ -419,7 +482,7 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
           None=>receiving=false,
          },
         }
-        if completed == 4 {
+        if completed == expected_sources {
             break;
         }
     }

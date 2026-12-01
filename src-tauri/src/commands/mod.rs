@@ -295,6 +295,49 @@ async fn handle_ipc_send(
                 ),
             }
         }
+        "discovery/startDeep" => {
+            let request_id = args
+                .as_ref()
+                .and_then(|v| v.get("requestId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let scope_id = args
+                .as_ref()
+                .and_then(|v| v.get("scopeId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let network_version = args
+                .as_ref()
+                .and_then(|v| v.get("networkVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target = args
+                .as_ref()
+                .and_then(|v| v.get("target"))
+                .and_then(Value::as_str)
+                .and_then(|value| value.parse::<std::net::IpAddr>().ok());
+            let Some(target) = target else {
+                return ApiResponse::fail_with_data(
+                    "B1000",
+                    "Discovery could not start",
+                    serde_json::json!({"reason": "invalidArguments"}),
+                );
+            };
+            match state
+                .discovery
+                .start_deep(request_id, scope_id, network_version, target)
+                .await
+            {
+                Ok(snapshot) => {
+                    ApiResponse::success(serde_json::to_value(snapshot).unwrap_or(Value::Null))
+                }
+                Err(reason) => ApiResponse::fail_with_data(
+                    "B1000",
+                    "Discovery could not start",
+                    serde_json::json!({"reason": reason}),
+                ),
+            }
+        }
         "discovery/activate" => {
             let scan_id = args
                 .as_ref()

@@ -107,6 +107,18 @@ pub struct DiscoveredDevice {
     pub services: Vec<DiscoveredService>,
     pub expires_at: Option<String>,
     pub expired: bool,
+    /// Link-layer address of the host, lower-case colon separated. Only
+    /// available inside the same broadcast domain; empty when the neighbour
+    /// table has no entry for it.
+    pub mac: Option<String>,
+    /// Manufacturer derived from the MAC OUI or a self-announced name.
+    pub vendor: Option<String>,
+    /// Device kind (router, nas, printer, ...) derived from services, ports
+    /// and announced names. `None` when the evidence is not enough.
+    pub category: Option<String>,
+    /// What the vendor and category were derived from. Empty when the scan had
+    /// nothing to go on, which the UI presents as insufficient evidence.
+    pub evidence: Vec<DiscoveryOsEvidence>,
     pub os: Option<DiscoveryOs>,
     #[serde(skip)]
     pub signals: DiscoverySignals,

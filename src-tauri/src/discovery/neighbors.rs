@@ -10,7 +10,7 @@ pub async fn collect(
     let result = platform(&scope, cancel).await;    match result {
         Ok((entries, limited)) => {
             let mut limited = limited;
-            for (address, stale) in entries {
+            for (address, stale, mac) in entries {
                 if tx
                     .try_send(Observation {
                         os_hint: None,
@@ -19,6 +19,7 @@ pub async fn collect(
                         source: "neighbor",
                         ttl: if stale { Some(0) } else { None },
                         service: None,
+                        mac,
                     })
                     .is_err()
                 {
@@ -46,8 +47,28 @@ pub async fn collect(
 pub async fn table(
     scope: &Scope,
     cancel: watch::Receiver<bool>,
-) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     platform(scope, cancel).await
+}
+
+/// Keeps a MAC only when it is twelve hex digits; an unparsable value means
+/// "no MAC", never an invalid neighbour entry.
+fn mac_of(raw: Option<&str>) -> Option<String> {
+    let hex: String = raw?
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if hex.len() != 12 {
+        return None;
+    }
+    Some(
+        hex.as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -115,7 +136,7 @@ async fn platform(
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn parse_macos_arp(output: &str, interface: &str) -> Vec<(IpAddr, bool)> {
+fn parse_macos_arp(output: &str, interface: &str) -> Vec<(IpAddr, bool, Option<String>)> {
     output
         .lines()
         .take(4096)
@@ -131,12 +152,15 @@ fn parse_macos_arp(output: &str, interface: &str) -> Vec<(IpAddr, bool)> {
                     .parse::<IpAddr>()
                     .ok()
             })?;
-            Some((address, false))
+            // "? (192.168.4.5) at aa:bb:cc:dd:ee:ff on en0": the MAC sits
+            // right after the `at` keyword.
+            let at = fields.iter().position(|field| *field == "at")?;
+            Some((address, false, mac_of(fields.get(at + 1).copied())))
         })
         .collect()
 }
 #[cfg(any(target_os = "macos", test))]
-fn parse_macos_ndp(output: &str, interface: &str) -> Vec<(IpAddr, bool)> {
+fn parse_macos_ndp(output: &str, interface: &str) -> Vec<(IpAddr, bool, Option<String>)> {
     output
         .lines()
         .take(4096)
@@ -149,7 +173,11 @@ fn parse_macos_ndp(output: &str, interface: &str) -> Vec<(IpAddr, bool)> {
             if zone != interface {
                 return None;
             }
-            Some((address.parse().ok()?, fields[4] == "S"))
+            Some((
+                address.parse().ok()?,
+                fields[4] == "S",
+                mac_of(fields.get(1).copied()),
+            ))
         })
         .collect()
 }
@@ -158,7 +186,7 @@ fn parse_macos_ndp(output: &str, interface: &str) -> Vec<(IpAddr, bool)> {
 async fn platform(
     scope: &Scope,
     cancel: watch::Receiver<bool>,
-) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     let path = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"]
         .into_iter()
         .find(|path| std::path::Path::new(path).is_file())
@@ -172,7 +200,10 @@ async fn platform(
     parse_linux(&output, &scope.interface_name)
 }
 #[cfg(any(target_os = "linux", test))]
-fn parse_linux(output: &str, interface: &str) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+fn parse_linux(
+    output: &str,
+    interface: &str,
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     let value: Vec<serde_json::Value> =
         serde_json::from_str(output).map_err(|_| "commandFailed")?;
     let limited = value.len() > 2048;
@@ -195,7 +226,8 @@ fn parse_linux(output: &str, interface: &str) -> Result<(Vec<(IpAddr, bool)>, bo
                 return None;
             }
             let stale = states.iter().any(|s| s.as_str() == Some("STALE"));
-            Some((entry.get("dst")?.as_str()?.parse().ok()?, stale))
+            let mac = mac_of(entry.get("lladdr").and_then(|v| v.as_str()));
+            Some((entry.get("dst")?.as_str()?.parse().ok()?, stale, mac))
         })
         .collect();
     Ok((entries, limited))
@@ -205,7 +237,7 @@ fn parse_linux(output: &str, interface: &str) -> Result<(Vec<(IpAddr, bool)>, bo
 async fn platform(
     scope: &Scope,
     _cancel: watch::Receiver<bool>,
-) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     let index = scope.public.interface_index;
     // Await this native call even on cancellation; no replacement task starts
     // before the OS table and blocking worker have actually been released.
@@ -244,7 +276,18 @@ async fn platform(
                     _ => continue,
                 }
             };
-            entries.push((address, row.State == 4));
+            let mac = if row.PhysAddrLen == 6 {
+                mac_of(Some(
+                    &row.PhysAddr[..6]
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<Vec<_>>()
+                        .join(":"),
+                ))
+            } else {
+                None
+            };
+            entries.push((address, row.State == 4, mac));
             if entries.len() >= 2048 {
                 break;
             }
@@ -260,7 +303,7 @@ async fn platform(
 async fn platform(
     _scope: &Scope,
     _cancel: watch::Receiver<bool>,
-) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     Err("interfaceUnavailable")
 }
 
@@ -270,16 +313,29 @@ mod tests {
     #[test]
     fn neighbor_tables_filter_interfaces_incomplete_and_stale() {
         let arp = "? (192.168.4.5) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]\n? (192.168.4.6) at (incomplete) on en0 ifscope [ethernet]\n? (192.168.4.7) at aa:bb:cc:dd:ee:ff on en1 ifscope [ethernet]";
-        assert_eq!(parse_macos_arp(arp, "en0").len(), 1);
+        let parsed = parse_macos_arp(arp, "en0");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].2.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
         let ndp = "fe80::2%en0 aa:bb:cc:dd:ee:ff en0 23h59m S\nfe80::2%en1 aa:bb:cc:dd:ee:ff en1 23h59m R";
         assert_eq!(
             parse_macos_ndp(ndp, "en0"),
-            vec![("fe80::2".parse().unwrap(), true)]
+            vec![(
+                "fe80::2".parse().unwrap(),
+                true,
+                Some("aa:bb:cc:dd:ee:ff".into())
+            )]
         );
-        let json = r#"[{"dst":"192.168.4.2","dev":"eth0","state":["STALE"]},{"dst":"192.168.4.3","dev":"eth0","state":["FAILED"]},{"dst":"192.168.4.4","dev":"eth1","state":["REACHABLE"]}]"#;
+        let json = r#"[{"dst":"192.168.4.2","dev":"eth0","state":["STALE"],"lladdr":"AA:BB:CC:DD:EE:FF"},{"dst":"192.168.4.3","dev":"eth0","state":["FAILED"]},{"dst":"192.168.4.4","dev":"eth1","state":["REACHABLE"]},{"dst":"192.168.4.6","dev":"eth0","state":["REACHABLE"],"lladdr":"not-a-mac"}]"#;
         assert_eq!(
             parse_linux(json, "eth0").unwrap().0,
-            vec![("192.168.4.2".parse().unwrap(), true)]
+            vec![
+                (
+                    "192.168.4.2".parse().unwrap(),
+                    true,
+                    Some("aa:bb:cc:dd:ee:ff".into())
+                ),
+                ("192.168.4.6".parse().unwrap(), false, None),
+            ]
         );
     }
 }

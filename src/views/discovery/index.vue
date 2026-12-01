@@ -24,7 +24,9 @@ const {
   error,
   networkChanged,
   now,
+  deepTarget,
   restart,
+  deepScan,
   selectScope,
   stop
 } = useDiscovery();
@@ -88,6 +90,9 @@ const hostText = (device: DiscoveredDevice) =>
   [
     device.name,
     ...device.addresses.map(addressText),
+    device.vendor,
+    device.category,
+    device.mac,
     device.os?.name,
     device.os?.version
   ]
@@ -207,6 +212,24 @@ const evidenceLabel = (kind: string) =>
     ? t(`discovery.lan.evidence.${kind}`)
     : t("discovery.lan.evidence.other");
 const osEvidence = (device: DiscoveredDevice) => device.os?.evidence || [];
+/** Vendor and category are hints, so each one is shown with its own wording. */
+const deviceEvidence = (device: DiscoveredDevice) => device.evidence || [];
+const categoryText = (device: DiscoveredDevice) => {
+  const value = device.category;
+  if (!value) return "";
+  return te(`discovery.lan.categoryName.${value}`)
+    ? t(`discovery.lan.categoryName.${value}`)
+    : value;
+};
+const identityKnown = (device: DiscoveredDevice) =>
+  !!device.vendor || !!device.category || osKnown(device);
+const primaryAddress = (device: DiscoveredDevice) =>
+  (device.addresses.find(address => address.family === "ipv4") ||
+    device.addresses[0])?.address || "";
+const runDeepScan = (device: DiscoveredDevice) => {
+  const address = primaryAddress(device);
+  if (address && !busy.value && !running.value) deepScan(address);
+};
 const osKnown = (device: DiscoveredDevice) =>
   !!device.os && device.os.family !== "unknown" && !!device.os.name;
 
@@ -482,6 +505,18 @@ const currentMapping = computed(() =>
                     · {{ confidenceText(host.device) }}
                   </template>
                 </span>
+                <span v-if="host.device.vendor" class="lan-vendor">
+                  {{ host.device.vendor }}
+                </span>
+                <span v-if="host.device.category" class="lan-category">
+                  {{ categoryText(host.device) }}
+                </span>
+                <span
+                  v-if="!identityKnown(host.device)"
+                  class="lan-os unknown"
+                >
+                  {{ t("discovery.lan.insufficient") }}
+                </span>
                 <span v-if="host.mappedCount" class="lan-badge">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="m4 12.5 5 5L20 6.5" />
@@ -508,6 +543,36 @@ const currentMapping = computed(() =>
           </button>
 
           <div v-show="isOpen(host.device)" class="lan-host-body">
+            <div class="lan-evidence">
+              <h3>{{ t("discovery.lan.identity") }}</h3>
+              <div v-if="host.device.vendor">
+                <span class="lan-k">{{ t("discovery.lan.vendor") }}</span>
+                <span>{{ host.device.vendor }}</span>
+              </div>
+              <div v-if="host.device.category">
+                <span class="lan-k">{{ t("discovery.lan.category") }}</span>
+                <span>{{ categoryText(host.device) }}</span>
+              </div>
+              <div v-if="host.device.mac">
+                <span class="lan-k">{{ t("discovery.lan.mac") }}</span>
+                <span><code>{{ host.device.mac }}</code></span>
+              </div>
+              <div
+                v-for="item in deviceEvidence(host.device)"
+                :key="item.kind + item.value"
+              >
+                <span class="lan-k">{{ evidenceLabel(item.kind) }}</span>
+                <span><code>{{ item.value }}</code></span>
+              </div>
+              <p class="lan-why">
+                {{
+                  identityKnown(host.device)
+                    ? t("discovery.lan.whyNote")
+                    : t("discovery.lan.insufficient")
+                }}
+              </p>
+            </div>
+
             <div class="lan-evidence">
               <h3>
                 {{
@@ -641,6 +706,28 @@ const currentMapping = computed(() =>
             <p v-if="!host.services.length" class="lan-hint">
               {{ t("discovery.noServices") }}
             </p>
+
+            <div class="lan-deep">
+              <button
+                class="lan-create"
+                :disabled="busy || running || !primaryAddress(host.device)"
+                @click="runDeepScan(host.device)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 6h16M4 12h10M4 18h6" />
+                </svg>
+                <span>{{ t("discovery.lan.deepScan") }}</span>
+              </button>
+              <span class="lan-hint">
+                {{
+                  deepTarget === primaryAddress(host.device) && running
+                    ? t("discovery.lan.deepScanning", {
+                        address: deepTarget
+                      })
+                    : t("discovery.lan.deepScanHint")
+                }}
+              </span>
+            </div>
           </div>
         </article>
       </div>
@@ -989,6 +1076,32 @@ const currentMapping = computed(() =>
     color: var(--el-color-warning);
     border-color: var(--el-color-warning-light-5);
   }
+}
+.lan-vendor,
+.lan-category {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--el-color-primary-light-7);
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  white-space: nowrap;
+}
+.lan-category {
+  border-color: var(--el-border-color);
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-lighter);
+}
+.lan-deep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 .lan-badge {
   display: inline-flex;

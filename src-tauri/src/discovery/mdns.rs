@@ -13,13 +13,31 @@ use tokio::{
     time::Instant,
 };
 
-const BASE_TYPES: [&str; 7] = [
+// Every type asked for in one multicast query. Each entry costs a few bytes
+// but no extra round trip, so the list covers the device classes a LAN scan
+// needs to recognise (printers, media players, HomeKit accessories, shares).
+const BASE_TYPES: [&str; 22] = [
     "_http._tcp.local.",
     "_https._tcp.local.",
     "_ssh._tcp.local.",
     "_smb._tcp.local.",
+    "_afpovertcp._tcp.local.",
+    "_nfs._tcp.local.",
     "_ipp._tcp.local.",
     "_ipps._tcp.local.",
+    "_printer._tcp.local.",
+    "_scanner._tcp.local.",
+    "_workstation._tcp.local.",
+    "_rdp._tcp.local.",
+    "_airplay._tcp.local.",
+    "_raop._tcp.local.",
+    "_googlecast._tcp.local.",
+    "_hap._tcp.local.",
+    "_homekit._tcp.local.",
+    "_daap._tcp.local.",
+    "_device-info._tcp.local.",
+    "_companion-link._tcp.local.",
+    "_sleep-proxy._udp.local.",
     "_services._dns-sd._udp.local.",
 ];
 const MAX_RECORDS: usize = 2048;
@@ -305,6 +323,7 @@ async fn family(
                             ttl: Some(ttl),
                             service: None,
                             os_hint: None,
+                            mac: None,
                         })
                         .is_err()
                     {
@@ -351,6 +370,7 @@ async fn family(
                                     .map(|s| s.trim_start_matches('_').to_string()),
                             }),
                             os_hint: None,
+                            mac: None,
                         };
                         if tx.try_send(item).is_err() {
                             limited = true;

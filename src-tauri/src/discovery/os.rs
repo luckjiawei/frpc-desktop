@@ -211,7 +211,15 @@ fn has_port(device: &DiscoveredDevice, port: u16) -> bool {
 }
 
 /// Clarifies what could not be identified, so the UI never guesses silently.
+/// Fills the OS guess, then the vendor/category conclusions that are derived
+/// from the same signals. Kept as one entry point so callers cannot forget the
+/// second half and leave a device with no identity at all.
 pub fn finalize(device: &mut DiscoveredDevice) {
+    classify_os(device);
+    super::identify::finalize(device);
+}
+
+fn classify_os(device: &mut DiscoveredDevice) {
     let signals: DiscoverySignals = device.signals.clone();
     let mut evidence = Vec::new();
 
@@ -347,6 +355,10 @@ mod tests {
             services: vec![],
             expires_at: None,
             expired: false,
+            mac: None,
+            vendor: None,
+            category: None,
+            evidence: Vec::new(),
             os: None,
             signals: DiscoverySignals::default(),
         }

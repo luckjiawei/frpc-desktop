@@ -41,6 +41,9 @@ pub struct Options {
     pub rate: u32,
     /// Hard budget for the probe phase; the scan stops cleanly when it ends.
     pub budget: Duration,
+    /// Single-host deep scan: only this address is planned, with every port.
+    /// `None` means a whole-scope scan.
+    pub target: Option<IpAddr>,
 }
 
 impl Default for Options {
@@ -51,6 +54,7 @@ impl Default for Options {
             banner_timeout: BANNER_TIMEOUT,
             rate: DEFAULT_RATE,
             budget: Duration::from_secs(8),
+            target: None,
         }
     }
 }
@@ -205,14 +209,23 @@ fn banner_kind(port: u16) -> Banner {
 fn plan(
     snapshot: &mut DiscoverySnapshot,
     tier: Tier,
+    target: Option<IpAddr>,
 ) -> (Vec<(IpAddr, u16)>, HashSet<(IpAddr, u16)>) {
     let mut candidates: Vec<IpAddr> = snapshot
         .devices
         .iter()
         .flat_map(|d| d.addresses.iter().filter_map(|a| a.address.parse().ok()))
+        .filter(|address| target.is_none_or(|only| only == *address))
         .collect();
     candidates.sort_by_key(|ip| ip.to_string());
     candidates.dedup();
+    // A deep scan starts from a host card, so the target must be planned even
+    // when this round's sources did not independently observe it.
+    if let Some(only) = target {
+        if !candidates.contains(&only) {
+            candidates.push(only);
+        }
+    }
     snapshot.budget.candidate_addresses = candidates.len();
     if candidates.len() > MAX_ADDRESSES {
         candidates.truncate(MAX_ADDRESSES);
@@ -233,6 +246,9 @@ fn plan(
                 .filter(|service| service.transport == "tcp" && !service.expired)
                 .filter_map(|service| {
                     let address = service.target_address.parse().ok()?;
+                    if target.is_some_and(|only| only != address) {
+                        return None;
+                    }
                     Some((address, service.port))
                 })
         })
@@ -280,7 +296,7 @@ pub async fn run(
 ) {
     let (tasks, announced) = {
         let mut snapshot = snapshot.lock().await;
-        let planned = plan(&mut snapshot, options.tier);
+        let planned = plan(&mut snapshot, options.tier, options.target);
         snapshot.budget.probes_planned = planned.0.len();
         planned
     };
@@ -604,6 +620,10 @@ fn record(
                     services: vec![],
                     expires_at: None,
                     expired: false,
+                    mac: None,
+                    vendor: None,
+                    category: None,
+                    evidence: Vec::new(),
                     os: None,
                     signals: DiscoverySignals::default(),
                 });
@@ -701,10 +721,11 @@ mod tests {
                     ttl: None,
                     service: None,
                     os_hint: None,
+                    mac: None,
                 },
             );
         }
-        let (tasks, _) = plan(&mut snapshot, Tier::Fast);
+        let (tasks, _) = plan(&mut snapshot, Tier::Fast, None);
         assert_eq!(tasks.len(), 2 * super::super::ports::FAST.len());
         assert_eq!(snapshot.budget.candidate_addresses, 2);
         // IPv6 link-local hosts of the test scope are never planned twice.
@@ -712,6 +733,40 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), tasks.len());
+    }
+
+    #[test]
+    fn a_deep_scan_plans_one_host_with_every_port() {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        for address in ["192.168.4.3", "192.168.4.4"] {
+            crate::discovery::merge::observe(
+                &mut snapshot,
+                &scope,
+                crate::discovery::merge::Observation {
+                    address: address.parse().unwrap(),
+                    name: String::new(),
+                    source: "neighbor",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    mac: None,
+                },
+            );
+        }
+        let only: IpAddr = "192.168.4.4".parse().unwrap();
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(only));
+        assert_eq!(snapshot.budget.candidate_addresses, 1);
+        assert_eq!(tasks.len(), 65535);
+        assert!(tasks.iter().all(|(address, _)| *address == only));
+
+        // The target may only be known from the card the user clicked, so it
+        // is planned even when no source of this round observed it.
+        let absent: IpAddr = "192.168.4.9".parse().unwrap();
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(absent));
+        assert_eq!(snapshot.budget.candidate_addresses, 1);
+        assert_eq!(tasks.len(), 65535);
+        assert!(tasks.iter().all(|(address, _)| *address == absent));
     }
 
     #[test]
@@ -750,6 +805,7 @@ mod tests {
                     ttl: None,
                     service: None,
                     os_hint: None,
+                    mac: None,
                 },
             );
         }
@@ -785,6 +841,7 @@ mod tests {
                 ttl: None,
                 service: None,
                 os_hint: None,
+                mac: None,
             },
         );
         let snapshot = Mutex::new(snapshot);
