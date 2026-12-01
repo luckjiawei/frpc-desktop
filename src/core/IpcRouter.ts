@@ -182,6 +182,10 @@ export const ipcRouters: IpcRouters = {
       path: "discovery/start",
       controller: "discoveryController.start"
     },
+    startDeep: {
+      path: "discovery/startDeep",
+      controller: "discoveryController.startDeep"
+    },
     activate: {
       path: "discovery/activate",
       controller: "discoveryController.activate"

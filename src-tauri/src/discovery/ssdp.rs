@@ -88,7 +88,9 @@ async fn family(
     };
     let message=format!("M-SEARCH * HTTP/1.1\r\nHOST: {host}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n");
     tokio::select! {_=cancel.changed()=>return Err("cancelled"),result=socket.send_to(message.as_bytes(),destination)=>{result.map_err(|_|"sendFailed")?;}}
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // MX:2 asks devices to answer within 2s, so the window is 1.5s of
+    // listening after the M-SEARCH goes out.
+    let deadline = Instant::now() + Duration::from_millis(1500);
     let mut packet = [0u8; 8193];
     let mut packets = 0;
     let mut limited = false;
@@ -113,6 +115,7 @@ async fn family(
                     service: None,
                     os_hint: ad.server,
                     model: None,
+                    mac: None,
                 })
                 .is_err()
             {

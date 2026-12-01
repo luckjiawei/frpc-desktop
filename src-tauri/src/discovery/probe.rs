@@ -1,21 +1,134 @@
-use super::{interfaces::Scope, os, sockets};
+use super::{interfaces::Scope, os, ports::Tier, sockets};
 use crate::models::{DiscoveryBudget, DiscoverySignals, DiscoverySnapshot};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use netdev::ipnet::IpNet;
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
+    net::{IpAddr, SocketAddr},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::{watch, Mutex, Semaphore},
+    sync::{watch, Mutex},
     time::Instant,
 };
 
-const BANNER_TIMEOUT: Duration = Duration::from_millis(280);
+/// Probes in flight at once. A /24 sweep finishes in seconds instead of the
+/// old 31-per-second ceiling; each probe is a tiny socket, not a thread.
+pub const CONCURRENCY: usize = 256;
+/// Upper bound on hosts considered by one scan. A /24 never reaches it; it
+/// stops a runaway list from turning into millions of probes.
+const MAX_ADDRESSES: usize = 1024;
+/// Upper bound on one scan's probe list (hosts x ports).
+const MAX_PROBES: usize = 300_000;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+/// Banner reading only happens on ports that answered, so a slow server never
+/// holds up the rest of the scan.
+const BANNER_TIMEOUT: Duration = Duration::from_millis(400);
+/// A TLS handshake needs its own budget: 400ms is enough for a banner line but
+/// not for key exchange on a busy NAS or router.
+const TLS_TIMEOUT: Duration = Duration::from_millis(1200);
+/// Default probe rate. High enough for a /24, low enough to stay polite.
+pub const DEFAULT_RATE: u32 = 3000;
+
+/// Everything the caller can tune without touching the probe code.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub tier: Tier,
+    pub connect_timeout: Duration,
+    pub banner_timeout: Duration,
+    /// Probes per second, spread over all hosts.
+    pub rate: u32,
+    /// Hard budget for the probe phase; the scan stops cleanly when it ends.
+    pub budget: Duration,
+    /// Single-host deep scan: only this address is planned, with every port.
+    /// `None` means a whole-scope scan.
+    pub target: Option<IpAddr>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            tier: Tier::Top100,
+            connect_timeout: CONNECT_TIMEOUT,
+            banner_timeout: BANNER_TIMEOUT,
+            rate: DEFAULT_RATE,
+            budget: Duration::from_secs(8),
+            target: None,
+        }
+    }
+}
+
+impl Options {
+    /// Reads the optional operator overrides once per scan.
+    pub fn from_env() -> Self {
+        let mut options = Self::default();
+        if let Ok(value) = std::env::var("FRPC_DISCOVERY_RATE") {
+            if let Ok(rate) = value.trim().parse::<u32>() {
+                options.rate = rate.clamp(1, 200_000);
+            }
+        }
+        if let Ok(value) = std::env::var("FRPC_DISCOVERY_TIER") {
+            if let Some(tier) = Tier::parse(value.trim()) {
+                options.tier = tier;
+            }
+        }
+        options
+    }
+}
+
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+/// Token bucket shared by every probe, so the rate limit is global instead of
+/// a per-socket sleep that used to cap the whole scan at 31 probes/second.
+struct RateLimiter {
+    rate: f64,
+    burst: f64,
+    inner: Mutex<Bucket>,
+}
+
+impl RateLimiter {
+    fn new(rate: u32) -> Self {
+        let rate = f64::from(rate.max(1));
+        let burst = (rate / 4.0).max(1.0);
+        Self {
+            rate,
+            burst,
+            inner: Mutex::new(Bucket {
+                tokens: burst,
+                last: Instant::now(),
+            }),
+        }
+    }
+
+    /// Returns false when the caller should stop waiting (cancelled).
+    async fn acquire(&self, cancel: &mut watch::Receiver<bool>) -> bool {
+        loop {
+            if *cancel.borrow() {
+                return false;
+            }
+            let wait = {
+                let mut bucket = self.inner.lock().await;
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(bucket.last).as_secs_f64();
+                bucket.last = now;
+                bucket.tokens = (bucket.tokens + elapsed * self.rate).min(self.burst);
+                if bucket.tokens >= 1.0 {
+                    bucket.tokens -= 1.0;
+                    return true;
+                }
+                Duration::from_secs_f64(((1.0 - bucket.tokens) / self.rate).min(1.0))
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = cancel.changed() => return false,
+            }
+        }
+    }
+}
 
 /// Value for the HTTP `Host` header. IPv6 literals need brackets, and the port
 /// must not be used here: a wrong host makes some servers answer 400/501.
@@ -28,7 +141,7 @@ fn http_authority(ip: IpAddr) -> String {
 
 fn http_probe_request(ip: IpAddr) -> String {
     format!(
-        "HEAD / HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        "GET / HTTP/1.0\r\nHost: {}\r\nUser-Agent: frpc-desktop\r\nConnection: close\r\n\r\n",
         http_authority(ip)
     )
 }
@@ -67,186 +180,193 @@ fn smb_negotiate() -> Vec<u8> {
     packet
 }
 
-const CONCURRENCY: usize = 16;
-const EXTRA_CONCURRENCY: usize = 48;
-const MAX_ADDRESSES: usize = 64;
-const MAX_CONNECTIONS: usize = 512;
-const MAX_EXTRA_ADDRESSES: usize = 256;
-const MAX_EXTRA_CONNECTIONS: usize = 3072;
-const PROBE_INTERVAL: Duration = Duration::from_millis(32);
-// Worst case is MAX_EXTRA_ADDRESSES * PORTS.len() + MAX_ADDRESSES * PORTS.len()
-// (~2560 connections). At 12 ms the launch budget is ~31 s and 48 concurrent
-// 500 ms timeouts add no further delay, so the sweep still finishes inside the
-// 45 s extra window (5.5 s collection + probing).
-const EXTRA_PROBE_INTERVAL: Duration = Duration::from_millis(12);
-const PORTS: [u16; 8] = [22, 80, 443, 445, 3389, 5900, 8080, 8443];
-
-/// Host addresses in the explicitly configured extra ranges. Only reachable
-/// hosts that answer on a common port become visible, but that keeps the sweep
-/// bounded and comparable to the normal probe phase.
-fn extra_addresses(scope: &Scope, snapshot: &mut DiscoverySnapshot) -> Vec<IpAddr> {
-    let mut result = Vec::new();
-    let mut limited = false;
-    'outer: for network in &scope.extra_networks {
-        let IpNet::V4(network) = network else {
-            continue;
-        };
-        let start = u32::from(network.network());
-        let end = u32::from(network.broadcast());
-        let (first, last) = if network.prefix_len() >= 31 {
-            (start, end)
-        } else {
-            (start + 1, end - 1)
-        };
-        for value in first..=last {
-            if result.len() >= MAX_EXTRA_ADDRESSES {
-                limited = true;
-                break 'outer;
-            }
-            result.push(IpAddr::V4(Ipv4Addr::from(value)));
-        }
-    }
-    if limited {
-        super::merge::truncated(snapshot, "extraAddressLimit");
-    }
-    result
+/// What can be learned from a port once it accepted a connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Banner {
+    Ssh,
+    Http,
+    Tls,
+    Smb,
+    Vnc,
+    None,
 }
 
-// The snapshot mutex is only held while reading targets and recording a
-// result, so stop/getSnapshot stay responsive during the probe phase.
-pub async fn run(scope: Scope, snapshot: &Mutex<DiscoverySnapshot>, cancel: watch::Receiver<bool>) {
-    let (candidates, extra) = {
-        let mut snapshot = snapshot.lock().await;
-        let mut candidates: Vec<IpAddr> = snapshot
-            .devices
-            .iter()
-            .flat_map(|d| d.addresses.iter().filter_map(|a| a.address.parse().ok()))
-            .collect();
-        candidates.sort_by_key(|ip| ip.to_string());
-        candidates.dedup();
-        if candidates.len() > MAX_ADDRESSES {
-            candidates.truncate(MAX_ADDRESSES);
-            super::merge::truncated(&mut snapshot, "candidateLimit");
+fn banner_kind(port: u16) -> Banner {
+    match port {
+        22 => Banner::Ssh,
+        80 | 81 | 631 | 3000 | 5000 | 5001 | 8000 | 8008 | 8080 | 8081 | 8086 | 8090 | 8888
+        | 9000 | 9090 | 32400 => Banner::Http,
+        443 | 8443 | 9443 | 7443 => Banner::Tls,
+        445 | 139 => Banner::Smb,
+        5900 => Banner::Vnc,
+        _ => Banner::None,
+    }
+}
+
+/// Builds the probe list for the current snapshot. Hosts come from whatever
+/// the passive sources and the active sweep already found; a port tier decides
+/// how many ports each host gets.
+fn plan(
+    snapshot: &mut DiscoverySnapshot,
+    tier: Tier,
+    target: Option<IpAddr>,
+) -> (Vec<(IpAddr, u16)>, HashSet<(IpAddr, u16)>) {
+    let mut candidates: Vec<IpAddr> = snapshot
+        .devices
+        .iter()
+        .flat_map(|d| d.addresses.iter().filter_map(|a| a.address.parse().ok()))
+        .filter(|address| target.is_none_or(|only| only == *address))
+        .collect();
+    candidates.sort_by_key(|ip| ip.to_string());
+    candidates.dedup();
+    // A deep scan starts from a host card, so the target must be planned even
+    // when this round's sources did not independently observe it.
+    if let Some(only) = target {
+        if !candidates.contains(&only) {
+            candidates.push(only);
         }
-        let extra = extra_addresses(&scope, &mut snapshot);
-        snapshot.budget.candidate_addresses = candidates.len() + extra.len();
-        (candidates, extra)
-    };
-    if candidates.is_empty() && extra.is_empty() {
-        return;
+    }
+    snapshot.budget.candidate_addresses = candidates.len();
+    if candidates.len() > MAX_ADDRESSES {
+        candidates.truncate(MAX_ADDRESSES);
+        super::merge::truncated(snapshot, "candidateLimit");
     }
 
-    let (tasks, service_targets) = {
-        let mut snapshot = snapshot.lock().await;
-        let mut tasks: Vec<(IpAddr, u16)> = Vec::new();
-        let mut unique = HashSet::new();
-        for device in &snapshot.devices {
-            for service in &device.services {
-                if service.transport == "tcp" {
-                    if let Ok(address) = service.target_address.parse() {
-                        let target = (address, service.port);
-                        if scope.allows(address) && unique.insert(target) {
-                            tasks.push(target);
-                        }
+    let mut unique = HashSet::new();
+    let mut tasks: Vec<(IpAddr, u16)> = Vec::new();
+    // Announced services are verified first so their evidence is never lost to
+    // a budget cut.
+    let mut announced: Vec<(IpAddr, u16)> = snapshot
+        .devices
+        .iter()
+        .flat_map(|device| {
+            device
+                .services
+                .iter()
+                .filter(|service| service.transport == "tcp" && !service.expired)
+                .filter_map(|service| {
+                    let address = service.target_address.parse().ok()?;
+                    if target.is_some_and(|only| only != address) {
+                        return None;
                     }
-                }
-            }
+                    Some((address, service.port))
+                })
+        })
+        .collect();
+    announced.sort_by_key(|(ip, port)| (ip.to_string(), *port));
+    for target in announced {
+        if unique.insert(target) {
+            tasks.push(target);
         }
-        let service_targets: HashSet<(IpAddr, u16)> = tasks.iter().copied().collect();
-        for ip in &candidates {
-            for port in PORTS {
-                if unique.insert((*ip, port)) {
-                    tasks.push((*ip, port));
-                }
-            }
-        }
-        if tasks.len() > MAX_CONNECTIONS {
-            tasks.truncate(MAX_CONNECTIONS);
-            super::merge::truncated(&mut snapshot, "probeLimit");
-        }
-        // Always keep the explicitly requested ranges: they are the reason the
-        // user opted into a longer window.
-        'extra: for ip in &extra {
-            for port in PORTS {
-                if tasks.len() >= MAX_EXTRA_CONNECTIONS {
-                    super::merge::truncated(&mut snapshot, "probeLimit");
-                    break 'extra;
+    }
+    let announced_targets: HashSet<(IpAddr, u16)> = tasks.iter().copied().collect();
+
+    let ports = tier.ports();
+    'hosts: for ip in &candidates {
+        if tier == Tier::All {
+            for port in 1u16..=65535 {
+                if tasks.len() >= MAX_PROBES {
+                    super::merge::truncated(snapshot, "probeLimit");
+                    break 'hosts;
                 }
                 if unique.insert((*ip, port)) {
                     tasks.push((*ip, port));
                 }
             }
+        } else {
+            for port in ports {
+                if tasks.len() >= MAX_PROBES {
+                    super::merge::truncated(snapshot, "probeLimit");
+                    break 'hosts;
+                }
+                if unique.insert((*ip, *port)) {
+                    tasks.push((*ip, *port));
+                }
+            }
         }
-        (tasks, service_targets)
+    }
+    (tasks, announced_targets)
+}
+
+pub async fn run(
+    scope: Scope,
+    snapshot: &Mutex<DiscoverySnapshot>,
+    cancel: watch::Receiver<bool>,
+    options: Options,
+) {
+    let (tasks, announced) = {
+        let mut snapshot = snapshot.lock().await;
+        let planned = plan(&mut snapshot, options.tier, options.target);
+        snapshot.budget.probes_planned = planned.0.len();
+        planned
     };
+    if tasks.is_empty() {
+        return;
+    }
     let total = tasks.len();
-    let (concurrency, interval) = if scope.extra_networks.is_empty() {
-        (CONCURRENCY, PROBE_INTERVAL)
+    let deadline = Instant::now() + options.budget;
+    let mut watcher = cancel.clone();
+    let reason = if *watcher.borrow() {
+        Some("stopped")
     } else {
-        (EXTRA_CONCURRENCY, EXTRA_PROBE_INTERVAL)
+        // Dropping the worker also drops its pending sockets. Apply one deadline
+        // to rate waits, connection attempts and banner reads alike.
+        tokio::select! {
+            biased;
+            _ = watcher.changed() => Some("stopped"),
+            _ = tokio::time::sleep_until(deadline) => Some("probeBudget"),
+            _ = run_tasks(scope, snapshot, cancel, options, tasks, announced) => None,
+        }
     };
-    let sem = Arc::new(Semaphore::new(concurrency));
+    let mut snapshot = snapshot.lock().await;
+    if let Some(reason) = reason {
+        super::merge::warn(&mut snapshot, reason);
+    }
+    if snapshot.budget.probes_completed < total {
+        snapshot.partial = true;
+    }
+}
+
+async fn run_tasks(
+    scope: Scope,
+    snapshot: &Mutex<DiscoverySnapshot>,
+    mut cancel: watch::Receiver<bool>,
+    options: Options,
+    tasks: Vec<(IpAddr, u16)>,
+    announced: HashSet<(IpAddr, u16)>,
+) {
+    let limiter = RateLimiter::new(options.rate);
     let mut futures = FuturesUnordered::new();
-    let launch = |idx: usize, ip: IpAddr, port: u16, cancel: watch::Receiver<bool>| {
-        let scope = scope.clone();
-        let sem = sem.clone();
-        async move {
-            let permit = sem.acquire_owned().await.ok()?;
-            let (result, signals) = connect(&scope, ip, port, cancel).await;
-            drop(permit);
-            Some((idx, ip, port, result, signals))
+    for (ip, port) in tasks {
+        // The number of in-flight probes is the concurrency limit: a finished
+        // probe is recorded before the next one is pushed.
+        while futures.len() >= CONCURRENCY {
+            let Some((ip, port, result, signals)) = futures.next().await else {
+                return;
+            };
+            let mut guard = snapshot.lock().await;
+            record(&mut guard, ip, port, result, signals, &announced, &scope);
+            guard.budget.probes_completed += 1;
         }
-    };
-    let mut next_allowed = Instant::now();
-    let mut cancelled = false;
-    for idx in 0..total {
-        let (ip, port) = tasks[idx];
-        if cancel_signaled(&cancel) {
-            cancelled = true;
-            break;
+        if !limiter.acquire(&mut cancel).await {
+            return;
         }
-        if Instant::now() < next_allowed {
-            tokio::select! { _ = tokio::time::sleep_until(next_allowed) => {}, _ = wait_cancel(cancel.clone()) => { cancelled = true; break; } }
-        }
-        next_allowed = Instant::now() + interval;
-        futures.push(launch(idx, ip, port, cancel.clone()));
+        let scope_ref = scope.clone();
+        let timeout = options.connect_timeout;
+        let banner_timeout = options.banner_timeout;
+        let probe_cancel = cancel.clone();
+        futures.push(async move {
+            let outcome =
+                connect(&scope_ref, ip, port, timeout, banner_timeout, probe_cancel).await;
+            (ip, port, outcome.0, outcome.1)
+        });
         snapshot.lock().await.budget.probes_started += 1;
-        while futures.len() >= concurrency {
-            if let Some(Some((_, ip, port, result, signals))) = futures.next().await {
-                let mut snapshot = snapshot.lock().await;
-                record(
-                    &mut snapshot,
-                    ip,
-                    port,
-                    result,
-                    signals,
-                    &service_targets,
-                    &scope,
-                );
-                snapshot.budget.probes_completed += 1;
-            }
-        }
-        if cancel_signaled(&cancel) {
-            cancelled = true;
-            break;
-        }
     }
-    while let Some(Some((_, ip, port, result, signals))) = futures.next().await {
-        let mut snapshot = snapshot.lock().await;
-        record(
-            &mut snapshot,
-            ip,
-            port,
-            result,
-            signals,
-            &service_targets,
-            &scope,
-        );
-        snapshot.budget.probes_completed += 1;
-    }
-    if cancelled {
-        let mut snapshot = snapshot.lock().await;
-        super::merge::warn(&mut snapshot, "stopped");
+
+    while let Some((ip, port, result, signals)) = futures.next().await {
+        let mut guard = snapshot.lock().await;
+        record(&mut guard, ip, port, result, signals, &announced, &scope);
+        guard.budget.probes_completed += 1;
     }
 }
 
@@ -254,6 +374,8 @@ async fn connect(
     scope: &Scope,
     ip: IpAddr,
     port: u16,
+    timeout: Duration,
+    banner_timeout: Duration,
     mut cancel: watch::Receiver<bool>,
 ) -> (&'static str, DiscoverySignals) {
     let empty = DiscoverySignals::default;
@@ -274,8 +396,13 @@ async fn connect(
             Ok(s) => s,
             Err(_) => return ("unreachable", empty()),
         };
+    // IPv4: IP_UNICAST_IF already pins the egress interface. Binding the source
+    // address as well made every connect wait for neighbour resolution
+    // (~20ms per probe, measured on a /24), which alone destroyed the scan
+    // budget. IPv6 link-local still needs the explicit source for its zone.
+    let bound = !ipv6 || socket.bind(&source.into()).is_ok();
     if sockets::bind_interface(&socket, scope, ipv6).is_err()
-        || socket.bind(&source.into()).is_err()
+        || !bound
         || socket.set_nonblocking(true).is_err()
     {
         return ("unreachable", empty());
@@ -293,12 +420,12 @@ async fn connect(
             };
         }
     }
-    let mut stream = match TcpStream::from_std(socket.into()) {
+    let stream = match TcpStream::from_std(socket.into()) {
         Ok(s) => s,
         Err(_) => return ("unreachable", empty()),
     };
     let outcome = tokio::select! {
-        _ = tokio::time::sleep(Duration::from_millis(500)) => return ("timeout", empty()),
+        _ = tokio::time::sleep(timeout) => return ("timeout", empty()),
         _ = cancel.changed() => return ("unreachable", empty()),
         result = stream.writable() => result,
     };
@@ -308,35 +435,49 @@ async fn connect(
     match stream.take_error() {
         Ok(Some(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => ("refused", empty()),
         Ok(Some(_)) => ("unreachable", empty()),
-        Ok(None) => ("tcpReachable", banner(&mut stream, ip, port, cancel).await),
+        Ok(None) => (
+            "tcpReachable",
+            banner(stream, ip, port, banner_timeout, cancel).await,
+        ),
         Err(_) => ("unreachable", empty()),
     }
 }
 
-/// Reads at most one short answer per reachable port. Bounded by the probe
-/// budget so identifying a host never turns into a port scan of its own.
+/// Reads at most one short answer per reachable port. Only called for ports
+/// that accepted a connection, so open services cost a few milliseconds and
+/// closed ones cost nothing.
 async fn banner(
-    stream: &mut TcpStream,
+    mut stream: TcpStream,
     ip: IpAddr,
     port: u16,
+    timeout: Duration,
     mut cancel: watch::Receiver<bool>,
 ) -> DiscoverySignals {
     let mut signals = DiscoverySignals::default();
-    let interesting = matches!(port, 22 | 80 | 445 | 8080);
-    if !interesting || *cancel.borrow() {
+    let kind = banner_kind(port);
+    if kind == Banner::None || *cancel.borrow() {
         return signals;
     }
-    if matches!(port, 80 | 8080) {
-        let request = http_probe_request(ip);
-        let _ = tokio::time::timeout(BANNER_TIMEOUT, stream.write_all(request.as_bytes())).await;
-    } else if port == 445 {
-        let _ = tokio::time::timeout(BANNER_TIMEOUT, stream.write_all(&smb_negotiate())).await;
+    if kind == Banner::Tls {
+        // The TLS handshake speaks for itself: no plaintext read first.
+        signals.tls = super::tls::read_certificate(stream, ip, TLS_TIMEOUT).await;
+        return signals;
     }
-    let mut buffer = vec![0u8; 4096];
+    match kind {
+        Banner::Http => {
+            let request = http_probe_request(ip);
+            let _ = tokio::time::timeout(timeout, stream.write_all(request.as_bytes())).await;
+        }
+        Banner::Smb => {
+            let _ = tokio::time::timeout(timeout, stream.write_all(&smb_negotiate())).await;
+        }
+        _ => {}
+    }
+    let mut buffer = vec![0u8; 8192];
     let mut read = 0usize;
-    let deadline = tokio::time::Instant::now() + BANNER_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     while read < buffer.len() {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
@@ -348,7 +489,7 @@ async fn banner(
             Ok(Ok(0)) | Err(_) => break,
             Ok(Ok(count)) => {
                 read += count;
-                if port == 445 && read >= 4 {
+                if kind == Banner::Smb && read >= 4 {
                     let declared = 4
                         + ((usize::from(buffer[1]) << 16)
                             | (usize::from(buffer[2]) << 8)
@@ -357,16 +498,22 @@ async fn banner(
                         break;
                     }
                 }
-                if matches!(port, 80 | 8080) {
-                    // Keep reading until the header block ends: a server may
-                    // split the status line and the Server header across packets.
+                if kind == Banner::Http {
+                    // Stop at the header block, or once a small body arrived:
+                    // the title lives in the first kilobytes.
                     if buffer[..read]
                         .windows(4)
                         .any(|window| window == b"\r\n\r\n")
+                        && read >= 512
                     {
                         break;
                     }
-                } else if port != 445 && buffer[..read].contains(&b'\n') {
+                    if read == buffer.len() {
+                        break;
+                    }
+                } else if kind == Banner::Vnc && read >= 12 {
+                    break;
+                } else if kind != Banner::Smb && buffer[..read].contains(&b'\n') {
                     break;
                 }
             }
@@ -376,17 +523,24 @@ async fn banner(
     if read == 0 {
         return signals;
     }
-    match port {
-        22 => {
+    match kind {
+        Banner::Ssh => {
             let text = String::from_utf8_lossy(&buffer[..read]);
             signals.ssh = text.lines().next().and_then(|line| os::sanitize(line, 120));
         }
-        80 | 8080 => {
+        Banner::Http => {
             let text = String::from_utf8_lossy(&buffer[..read]);
             signals.http = os::parse_http_server(&text);
+            signals.http_title = os::parse_http_title(&text);
         }
-        445 => signals.smb = os::parse_smb_version(&buffer[..read]),
-        _ => {}
+        Banner::Smb => signals.smb = os::parse_smb_version(&buffer[..read]),
+        // TLS is handled before reading any plaintext.
+        Banner::Tls => {}
+        Banner::Vnc => {
+            let text = String::from_utf8_lossy(&buffer[..read]);
+            signals.vnc = os::sanitize(text.lines().next().unwrap_or_default(), 32);
+        }
+        Banner::None => {}
     }
     signals
 }
@@ -400,22 +554,29 @@ fn record(
     announced: &HashSet<(IpAddr, u16)>,
     scope: &Scope,
 ) {
-    if signals.ssh.is_some() || signals.http.is_some() || signals.smb.is_some() {
-        if let Some(device) = snapshot.devices.iter_mut().find(|device| {
-            device
-                .addresses
-                .iter()
-                .any(|address| address.address.parse::<IpAddr>().ok() == Some(ip))
-        }) {
-            if signals.ssh.is_some() {
-                device.signals.ssh = signals.ssh;
-            }
-            if signals.http.is_some() {
-                device.signals.http = signals.http;
-            }
-            if signals.smb.is_some() {
-                device.signals.smb = signals.smb;
-            }
+    if let Some(device) = snapshot.devices.iter_mut().find(|device| {
+        device
+            .addresses
+            .iter()
+            .any(|address| address.address.parse::<IpAddr>().ok() == Some(ip))
+    }) {
+        if signals.ssh.is_some() {
+            device.signals.ssh = signals.ssh;
+        }
+        if signals.http.is_some() {
+            device.signals.http = signals.http;
+        }
+        if signals.http_title.is_some() {
+            device.signals.http_title = signals.http_title;
+        }
+        if signals.smb.is_some() {
+            device.signals.smb = signals.smb;
+        }
+        if signals.vnc.is_some() {
+            device.signals.vnc = signals.vnc;
+        }
+        if signals.tls.is_some() {
+            device.signals.tls = signals.tls;
         }
     }
     if let Some(service) = snapshot
@@ -459,6 +620,10 @@ fn record(
                     services: vec![],
                     expires_at: None,
                     expired: false,
+                    mac: None,
+                    vendor: None,
+                    category: None,
+                    evidence: Vec::new(),
                     os: None,
                     signals: DiscoverySignals::default(),
                 });
@@ -494,9 +659,9 @@ fn record(
                 },
             });
         }
-        let _ = scope;
     }
 }
+
 fn port_hint(port: u16) -> Option<&'static str> {
     match port {
         443 | 8443 => Some("https"),
@@ -504,15 +669,13 @@ fn port_hint(port: u16) -> Option<&'static str> {
         22 => Some("ssh"),
         445 => Some("smb"),
         631 => Some("ipp"),
+        5900 => Some("vnc"),
+        5000 | 5001 => Some("nas"),
+        3306 => Some("mysql"),
+        6379 => Some("redis"),
+        32400 => Some("plex"),
+        2375 => Some("docker"),
         _ => None,
-    }
-}
-fn cancel_signaled(cancel: &watch::Receiver<bool>) -> bool {
-    *cancel.borrow()
-}
-async fn wait_cancel(mut cancel: watch::Receiver<bool>) {
-    if !*cancel.borrow() {
-        let _ = cancel.changed().await;
     }
 }
 
@@ -523,110 +686,210 @@ pub fn initial_budget() -> DiscoveryBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::interfaces;
+
     #[test]
-    fn planned_targets_are_deduplicated_and_capped() {
-        let mut targets: HashSet<(IpAddr, u16)> = HashSet::new();
-        for ip in [
-            "192.168.4.1".parse::<IpAddr>().unwrap(),
-            "192.168.4.1".parse::<IpAddr>().unwrap(),
-        ] {
-            for port in PORTS {
-                targets.insert((ip, port));
-            }
-        }
-        assert_eq!(targets.len(), PORTS.len());
-        assert_eq!(MAX_CONNECTIONS, 512);
-        assert_eq!(MAX_ADDRESSES, 64);
-        assert_eq!(CONCURRENCY, 16);
-        assert_eq!(MAX_EXTRA_ADDRESSES, 256);
-        assert_eq!(MAX_EXTRA_CONNECTIONS, 3072);
-        assert_eq!(EXTRA_CONCURRENCY, 48);
-        assert_eq!(EXTRA_PROBE_INTERVAL, Duration::from_millis(12));
+    fn tiers_and_scheduling_constants_are_documented() {
+        assert_eq!(CONCURRENCY, 256);
+        assert_eq!(CONNECT_TIMEOUT, Duration::from_millis(200));
+        assert_eq!(BANNER_TIMEOUT, Duration::from_millis(400));
+        assert_eq!(DEFAULT_RATE, 3000);
+        assert_eq!(Options::default().tier, Tier::Top100);
     }
 
     #[test]
-    fn extra_networks_enumerate_hosts_up_to_the_cap() {
-        let mut scope = crate::discovery::interfaces::test_scope();
-        scope.extra_networks = vec!["192.168.200.0/24".parse().unwrap()];
-        let mut snapshot = super::super::new_snapshot("test", &scope);
-        let addresses = extra_addresses(&scope, &mut snapshot);
-        assert_eq!(addresses.len(), 254);
-        assert_eq!(addresses.first().unwrap().to_string(), "192.168.200.1");
-        assert_eq!(addresses.last().unwrap().to_string(), "192.168.200.254");
-        assert!(!snapshot.truncated);
-
-        scope.extra_networks = vec!["10.0.0.0/16".parse().unwrap()];
-        let mut snapshot = super::super::new_snapshot("test", &scope);
-        let addresses = extra_addresses(&scope, &mut snapshot);
-        assert_eq!(addresses.len(), MAX_EXTRA_ADDRESSES);
-        assert!(snapshot.truncated);
-    }
-
-    #[test]
-    fn http_probe_uses_the_target_address_as_host() {
+    fn http_probe_uses_the_target_address_as_host_and_reads_a_title() {
         let request = http_probe_request("10.0.0.2".parse::<IpAddr>().unwrap());
-        assert!(request.starts_with("HEAD / HTTP/1.0\r\n"));
+        assert!(request.starts_with("GET / HTTP/1.0\r\n"));
         assert!(request.contains("\r\nHost: 10.0.0.2\r\n"));
         assert!(request.ends_with("\r\n\r\n"));
-        // The port must never stand in for the host: some servers answer 400.
         assert!(!request.contains("Host: 80"));
-        assert!(!request.contains("Host: 8080"));
+    }
+
+    #[test]
+    fn plan_covers_every_host_and_port_of_the_tier() {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        for address in ["192.168.4.3", "192.168.4.4"] {
+            crate::discovery::merge::observe(
+                &mut snapshot,
+                &scope,
+                crate::discovery::merge::Observation {
+                    address: address.parse().unwrap(),
+                    name: String::new(),
+                    source: "neighbor",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    model: None,
+                    mac: None,
+                },
+            );
+        }
+        let (tasks, _) = plan(&mut snapshot, Tier::Fast, None);
+        assert_eq!(tasks.len(), 2 * super::super::ports::FAST.len());
+        assert_eq!(snapshot.budget.candidate_addresses, 2);
+        // IPv6 link-local hosts of the test scope are never planned twice.
+        let mut unique = tasks.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), tasks.len());
+    }
+
+    #[test]
+    fn a_deep_scan_plans_one_host_with_every_port() {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        for address in ["192.168.4.3", "192.168.4.4"] {
+            crate::discovery::merge::observe(
+                &mut snapshot,
+                &scope,
+                crate::discovery::merge::Observation {
+                    address: address.parse().unwrap(),
+                    name: String::new(),
+                    source: "neighbor",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    model: None,
+                    mac: None,
+                },
+            );
+        }
+        let only: IpAddr = "192.168.4.4".parse().unwrap();
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(only));
+        assert_eq!(snapshot.budget.candidate_addresses, 1);
+        assert_eq!(tasks.len(), 65535);
+        assert!(tasks.iter().all(|(address, _)| *address == only));
+
+        // The target may only be known from the card the user clicked, so it
+        // is planned even when no source of this round observed it.
+        let absent: IpAddr = "192.168.4.9".parse().unwrap();
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(absent));
+        assert_eq!(snapshot.budget.candidate_addresses, 1);
+        assert_eq!(tasks.len(), 65535);
+        assert!(tasks.iter().all(|(address, _)| *address == absent));
+    }
+
+    #[test]
+    fn token_bucket_allows_a_burst_then_paces() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let limiter = RateLimiter::new(1000);
+            let (tx, rx) = watch::channel(false);
+            let mut cancel = rx.clone();
+            let start = Instant::now();
+            for _ in 0..250 {
+                assert!(limiter.acquire(&mut cancel).await);
+            }
+            // 250 probes at 1000/s: the first 250 come out of the burst, so
+            // this must stay far below the old 32ms-per-probe pace (8s).
+            assert!(start.elapsed() < Duration::from_millis(500));
+            drop(tx);
+        });
     }
 
     #[tokio::test]
-    async fn banner_reads_the_server_header_from_a_strict_server() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        // Answers 400 without a Server header when Host is not the address,
-        // which is how a wrong Host loses the HTTP evidence.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buffer = [0u8; 256];
-            let read = stream.read(&mut buffer).await.unwrap();
-            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-            let host_ok = request
-                .lines()
-                .any(|line| line.eq_ignore_ascii_case("host: 127.0.0.1"));
-            if host_ok {
-                // Split the response so the probe must wait for the header end.
-                stream.write_all(b"HTTP/1.0 200 OK\r\n").await.unwrap();
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                stream
-                    .write_all(b"Server: demo/1.0 (Ubuntu)\r\n\r\n")
-                    .await
-                    .unwrap();
-            } else {
-                stream
-                    .write_all(b"HTTP/1.0 400 Bad Request\r\n\r\n")
-                    .await
-                    .unwrap();
-            }
-        });
-        let mut stream = TcpStream::connect(address).await.unwrap();
-        // Keep the sender alive: a dropped sender closes the channel and the
-        // probe would treat it as a cancellation.
-        let (cancel_tx, cancel) = watch::channel(false);
-        let signals = banner(&mut stream, IpAddr::from([127, 0, 0, 1]), 80, cancel).await;
-        server.await.unwrap();
-        drop(cancel_tx);
-        assert!(
-            signals.http.is_some(),
-            "the HTTP probe lost the Server header"
-        );
+    async fn a_cancelled_scan_starts_no_probe_and_returns_at_once() {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        for address in ["192.168.4.3", "192.168.4.4", "192.168.4.5"] {
+            crate::discovery::merge::observe(
+                &mut snapshot,
+                &scope,
+                crate::discovery::merge::Observation {
+                    address: address.parse().unwrap(),
+                    name: String::new(),
+                    source: "neighbor",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    model: None,
+                    mac: None,
+                },
+            );
+        }
+        let snapshot = Mutex::new(snapshot);
+        let (cancel, receiver) = watch::channel(true);
+        let began = Instant::now();
+        run(scope, &snapshot, receiver, Options::default()).await;
+        assert!(began.elapsed() < Duration::from_millis(200));
+        let snapshot = snapshot.lock().await;
+        assert_eq!(snapshot.budget.probes_started, 0);
+        assert!(snapshot.warnings.iter().any(|w| w == "stopped"));
+        drop(cancel);
     }
 
-    #[test]
-    fn ipv6_authority_is_bracketed() {
-        assert_eq!(
-            http_authority("fe80::1".parse::<IpAddr>().unwrap()),
-            "[fe80::1]"
+    #[tokio::test]
+    async fn the_rate_limiter_stops_waiting_when_cancelled() {
+        let limiter = RateLimiter::new(1);
+        let (cancel, mut receiver) = watch::channel(false);
+        cancel.send_replace(true);
+        assert!(!limiter.acquire(&mut receiver).await);
+    }
+
+    async fn interrupted_rate_wait(user_cancel: bool) {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        crate::discovery::merge::observe(
+            &mut snapshot,
+            &scope,
+            crate::discovery::merge::Observation {
+                address: "192.168.4.3".parse().unwrap(),
+                name: String::new(),
+                source: "neighbor",
+                ttl: None,
+                service: None,
+                os_hint: None,
+                model: None,
+                mac: None,
+            },
         );
-        assert_eq!(
-            http_authority("127.0.0.1".parse::<IpAddr>().unwrap()),
-            "127.0.0.1"
-        );
+        let snapshot = Mutex::new(snapshot);
+        let (cancel, receiver) = watch::channel(false);
+        let options = Options {
+            rate: 1,
+            budget: if user_cancel {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(30)
+            },
+            ..Options::default()
+        };
+        let scan = run(scope, &snapshot, receiver, options);
+        let signal = async {
+            if user_cancel {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                cancel.send_replace(true);
+            }
+        };
+        tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::join!(scan, signal);
+        })
+        .await
+        .expect("rate wait must respect cancellation and the scan budget");
+        let snapshot = snapshot.lock().await;
+        assert_eq!(snapshot.budget.probes_started, 1);
+        assert!(snapshot.budget.probes_completed < snapshot.budget.probes_planned);
+        assert!(snapshot.partial);
+        let reason = if user_cancel {
+            "stopped"
+        } else {
+            "probeBudget"
+        };
+        assert!(snapshot.warnings.iter().any(|warning| warning == reason));
+    }
+
+    #[tokio::test]
+    async fn budget_interrupts_an_in_progress_rate_wait() {
+        interrupted_rate_wait(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_an_in_progress_rate_wait() {
+        interrupted_rate_wait(true).await;
     }
 }

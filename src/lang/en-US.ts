@@ -35,11 +35,47 @@ export default {
       mappedNote:
         "“Mapped” means an existing proxy already targets this host and port; creating another one would conflict.",
       osNote: "System information comes from the device itself and is informational only.",
+      identity: "Device identity",
+      vendor: "Vendor",
+      category: "Type",
+      mac: "MAC address",
+      insufficient: "Not enough evidence",
+      deepScan: "Deep scan all ports",
+      deepScanHint:
+        "This host only, 65,535 ports, may take tens of seconds; you can stop it at any time.",
+      deepScanning: "Deep scanning {address}",
+      categoryName: {
+        router: "Router",
+        nas: "NAS / storage",
+        printer: "Printer",
+        media: "Media device",
+        computer: "Computer",
+        iot: "Smart home",
+        network: "Network device"
+      },
       more: "More options",
       extraNetworks: "Extra networks",
       extraNetworksPlaceholder: "e.g. 192.168.200.0/24 or 192.168.200.*",
       extraNetworksHint:
         "Private IPv4 only, up to 4 ranges. Edited ranges are re-probed through the selected interface automatically. Scans may take longer.",
+      evidence: {
+        ssh: "SSH banner",
+        http: "HTTP response",
+        httpTitle: "Page title",
+        smb: "SMB negotiate",
+        ssdp: "Announcement",
+        model: "Model",
+        name: "Device name",
+        tls: "Certificate",
+        vnc: "VNC banner",
+        oui: "MAC vendor prefix",
+        mac: "MAC address",
+        announcedVendor: "Vendor in name",
+        mdns: "mDNS service type",
+        port: "Port clue",
+        ports: "Port combination",
+        other: "Other clue"
+      },
       confidence: {
         high: "Reliable",
         medium: "Likely",

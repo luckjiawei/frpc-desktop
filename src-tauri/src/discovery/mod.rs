@@ -1,11 +1,16 @@
-pub mod interfaces;
+mod identify;
+mod interfaces;
 mod mdns;
 mod merge;
 mod neighbors;
 mod os;
+mod oui;
+mod ports;
 mod probe;
 mod sockets;
 mod ssdp;
+mod sweep;
+mod tls;
 
 use crate::models::{ApiResponse, DiscoverySnapshot, DiscoverySource};
 use interfaces::Scope;
@@ -24,8 +29,25 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const TOTAL_WINDOW: Duration = Duration::from_secs(15);
-const EXTRA_WINDOW: Duration = Duration::from_secs(45);
+/// Passive collection (mDNS + SSDP + ARP table) runs in this window; the two
+/// multicast collectors get 1.5s each and run in parallel.
+const COLLECT_WINDOW: Duration = Duration::from_secs(2);
+/// Probe budget for the default quick scan. The scan ends as soon as the last
+/// planned probe finishes, so this is a ceiling, not a wait. Together with
+/// COLLECT_WINDOW this keeps a full /24 inside the 8s acceptance line: dead
+/// addresses never reach this phase because the active sweep drops them.
+const PROBE_BUDGET: Duration = Duration::from_secs(5);
+/// Budget for a user-triggered deep scan of a single host.
+const DEEP_PROBE_BUDGET: Duration = Duration::from_secs(60);
+/// Extra private ranges are opt-in, so they get a wider collection window: the
+/// active sweep has to walk up to four more /24s before probing starts, and a
+/// routed address that answers nothing costs the full liveness timeout. The
+/// sweep limits itself to `sweep::MAX_LIVE_CHECKS` sockets, so 1024 extra
+/// addresses need roughly 9s; this window leaves headroom.
+const EXTRA_COLLECT_WINDOW: Duration = Duration::from_secs(12);
+/// Probe budget once extra ranges are in play. Only live hosts are probed, so
+/// this is far below the old fixed 45s window while still being generous.
+const EXTRA_PROBE_BUDGET: Duration = Duration::from_secs(15);
 const ACTIVATION_WINDOW: Duration = Duration::from_secs(15);
 const EVENT_PERIOD: Duration = Duration::from_millis(500);
 const CHANNEL_CAPACITY: usize = 2048;
@@ -76,6 +98,10 @@ struct ScanTask {
     activated: std::sync::atomic::AtomicBool,
     created: tokio::time::Instant,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Port tier for this scan; the default quick scan uses Top-100.
+    tier: ports::Tier,
+    /// Deep scan target: when set, only this host is probed.
+    target: Option<std::net::IpAddr>,
 }
 #[derive(Default)]
 pub struct DiscoveryManager {
@@ -94,12 +120,58 @@ impl DiscoveryManager {
         }
         interfaces::public(&scopes, &version)
     }
+    /// Network scan: the whole scope, quick tier unless the caller asks for a
+    /// heavier one. `target` is only used by the single-host deep scan.
     pub async fn start(
         &self,
         request_id: &str,
         scope_id_value: &str,
         version: &str,
         extra_networks: &[String],
+    ) -> Result<DiscoverySnapshot, &'static str> {
+        self.start_with(
+            request_id,
+            scope_id_value,
+            version,
+            extra_networks,
+            ports::Tier::Top100,
+            None,
+        )
+        .await
+    }
+
+    /// Single-host deep scan. Only reachable from a device card, and only for
+    /// an address that belongs to the selected scope: the UI cannot ask for an
+    /// arbitrary target.
+    pub async fn start_deep(
+        &self,
+        request_id: &str,
+        scope_id_value: &str,
+        version: &str,
+        target: std::net::IpAddr,
+    ) -> Result<DiscoverySnapshot, &'static str> {
+        if !matches!(target, std::net::IpAddr::V4(_)) {
+            return Err("invalidArguments");
+        }
+        self.start_with(
+            request_id,
+            scope_id_value,
+            version,
+            &[],
+            ports::Tier::All,
+            Some(target),
+        )
+        .await
+    }
+
+    async fn start_with(
+        &self,
+        request_id: &str,
+        scope_id_value: &str,
+        version: &str,
+        extra_networks: &[String],
+        tier: ports::Tier,
+        target: Option<std::net::IpAddr>,
     ) -> Result<DiscoverySnapshot, &'static str> {
         if !valid_request_id(request_id) {
             return Err("invalidArguments");
@@ -127,6 +199,11 @@ impl DiscoveryManager {
         scope.public.network_version = version.into();
         scope.extra_networks = extra_networks;
         let scope = scope.clone();
+        if let Some(target) = target {
+            if !scope.allows(target) {
+                return Err("invalidArguments");
+            }
+        }
         let mut slot = self.task.lock().await;
         if slot.as_ref().is_some_and(|task| {
             !task.activated.load(Ordering::SeqCst) && task.created.elapsed() >= ACTIVATION_WINDOW
@@ -153,6 +230,30 @@ impl DiscoveryManager {
             return Err("busy");
         }
         let mut snapshot = new_snapshot(request_id, &scope);
+        // The extra ranges a user added by hand can exceed the address cap, so
+        // say so instead of quietly scanning fewer hosts than configured.
+        if sweep::extra_ranges_truncated(&scope) {
+            merge::truncated(&mut snapshot, "extraAddressLimit");
+        }
+        // A deep scan starts from a host card that came out of an earlier
+        // round, so the card is carried over instead of vanishing when this
+        // round's passive sources stay quiet about the host.
+        if let Some(target) = target {
+            merge::observe(
+                &mut snapshot,
+                &scope,
+                merge::Observation {
+                    address: target,
+                    name: String::new(),
+                    source: "active",
+                    ttl: None,
+                    service: None,
+                    os_hint: None,
+                    model: None,
+                    mac: None,
+                },
+            );
+        }
         let scan_id = Uuid::new_v4().to_string();
         snapshot.scan_id = scan_id;
         let (cancel, _) = watch::channel(false);
@@ -166,6 +267,8 @@ impl DiscoveryManager {
             activated: std::sync::atomic::AtomicBool::new(false),
             created: tokio::time::Instant::now(),
             worker: Mutex::new(None),
+            tier,
+            target,
         }));
         Ok(snapshot)
     }
@@ -319,7 +422,7 @@ fn new_snapshot(request_id: &str, scope: &Scope) -> DiscoverySnapshot {
         started_at: now.clone(),
         updated_at: now,
         devices: vec![],
-        sources: ["mdns", "ssdp", "neighbor"]
+        sources: ["mdns", "ssdp", "neighbor", "active"]
             .iter()
             .map(|source| DiscoverySource {
                 source: (*source).into(),
@@ -342,12 +445,26 @@ async fn monitor_network(task: Arc<ScanTask>) {
     }
 }
 async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, task: Arc<ScanTask>) {
-    let window = if task.scope.extra_networks.is_empty() {
-        TOTAL_WINDOW
+    let mut options = probe::Options::from_env();
+    options.tier = task.tier;
+    options.target = task.target;
+    if task.target.is_some() {
+        options.tier = ports::Tier::All;
+    }
+    let extra_ranges = !task.scope.extra_networks.is_empty();
+    options.budget = if options.tier == ports::Tier::All {
+        DEEP_PROBE_BUDGET
+    } else if extra_ranges {
+        EXTRA_PROBE_BUDGET
     } else {
-        EXTRA_WINDOW
+        PROBE_BUDGET
     };
-    let deadline = tokio::time::Instant::now() + window;
+    let collect_window = if extra_ranges {
+        EXTRA_COLLECT_WINDOW
+    } else {
+        COLLECT_WINDOW
+    };
+    let deadline = tokio::time::Instant::now() + collect_window + options.budget;
     let (tx, mut rx) = mpsc::channel::<Observation>(CHANNEL_CAPACITY);
     let mut cancel = task.cancel.subscribe();
     let monitor = tokio::spawn(monitor_network(task.clone()));
@@ -375,11 +492,23 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
     workers.spawn(neighbors::collect(
         task.scope.clone(),
         tx.clone(),
-        source_cancel,
+        source_cancel.clone(),
     ));
+    // Active /24 discovery runs beside the passive collectors so its result is
+    // in the snapshot before the port scan plans its work. A single-host deep
+    // scan knows its target already, so the /24 pass would only waste time.
+    let expected_sources = if task.target.is_some() {
+        3
+    } else {
+        workers.spawn(sweep::sweep(
+            task.scope.clone(),
+            tx.clone(),
+            source_cancel,
+        ));
+        4
+    };
     drop(tx);
-    let collect_deadline =
-        (tokio::time::Instant::now() + Duration::from_millis(5500)).min(deadline);
+    let collect_deadline = (tokio::time::Instant::now() + collect_window).min(deadline);
     let mut completed = 0;
     let mut last_emit = tokio::time::Instant::now();
     let mut timed_out = false;
@@ -395,7 +524,7 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
           None=>receiving=false,
          },
         }
-        if completed == 3 {
+        if completed == expected_sources {
             break;
         }
     }
@@ -428,12 +557,30 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
                 manager.emit(&app, &snapshot);
             }
         }
-        let future = probe::run(task.scope.clone(), &task.snapshot, task.cancel.subscribe());
+        let future = probe::run(
+            task.scope.clone(),
+            &task.snapshot,
+            task.cancel.subscribe(),
+            options,
+        );
         tokio::pin!(future);
-        tokio::select! {
-            _ = &mut future => {}
-            _ = tokio::time::sleep_until(deadline) => timed_out = true,
-            _ = cancel.changed() => {}
+        let mut progress =
+            tokio::time::interval_at(tokio::time::Instant::now() + EVENT_PERIOD, EVENT_PERIOD);
+        progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                _ = tokio::time::sleep_until(deadline) => { timed_out = true; break; },
+                _ = &mut future => break,
+                _ = progress.tick() => {
+                    let mut snapshot = task.snapshot.lock().await;
+                    touch(&mut snapshot);
+                    if let Some(manager) = manager.upgrade() {
+                        manager.emit(&app, &snapshot);
+                    }
+                }
+            }
         }
     } else if tokio::time::Instant::now() >= deadline {
         timed_out = true;
@@ -536,8 +683,9 @@ mod tests {
         let snapshot = new_snapshot("test", &scope);
         assert_eq!(snapshot.budget.candidate_addresses, 0);
         assert_eq!(snapshot.status, "pending");
-        assert_eq!(TOTAL_WINDOW, Duration::from_secs(15));
-        assert_eq!(EXTRA_WINDOW, Duration::from_secs(45));
+        assert_eq!(COLLECT_WINDOW, Duration::from_secs(2));
+        assert_eq!(PROBE_BUDGET, Duration::from_secs(5));
+        assert!(COLLECT_WINDOW + PROBE_BUDGET <= Duration::from_secs(8));
         assert_eq!(EVENT_PERIOD, Duration::from_millis(500));
         assert_eq!(ACTIVATION_WINDOW, Duration::from_secs(15));
     }

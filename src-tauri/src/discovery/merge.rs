@@ -25,6 +25,38 @@ pub struct Observation {
     pub os_hint: Option<String>,
     /// Apple device model from mDNS `_device-info._tcp` (e.g. `iPhone14,2`).
     pub model: Option<String>,
+    /// Link-layer address when the source read it from the ARP/NDP table.
+    pub mac: Option<String>,
+}
+
+/// Sources that read the neighbour table, whose MAC is authoritative.
+fn is_arp_source(source: &str) -> bool {
+    matches!(source, "neighbor" | "active")
+}
+
+/// Lower-case colon separated form, or `None` for a multicast, all-zero or
+/// malformed address. A device that does not expose a usable MAC is not
+/// invalid; it simply has no vendor evidence.
+fn normalize_mac(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if hex.len() != 12 || hex.chars().all(|c| c == '0') {
+        return None;
+    }
+    if hex.as_bytes()[0] & 1 == 1 {
+        // Multicast (including broadcast): not a device address.
+        return None;
+    }
+    Some(
+        hex.as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
 }
 
 pub fn text(s: &str) -> String {
@@ -87,6 +119,10 @@ pub fn observe(snapshot: &mut DiscoverySnapshot, scope: &Scope, item: Observatio
             services: Vec::new(),
             expires_at: expiry(item.ttl),
             expired: item.ttl == Some(0),
+            mac: None,
+            vendor: None,
+            category: None,
+            evidence: Vec::new(),
             os: None,
             signals: crate::models::DiscoverySignals::default(),
         });
@@ -98,6 +134,14 @@ pub fn observe(snapshot: &mut DiscoverySnapshot, scope: &Scope, item: Observatio
         device.name = text(&item.name);
     }
     add_source(&mut device.sources, item.source);
+    // The neighbour table is the only source of a MAC, and an entry it read
+    // later replaces nothing that is already there: a second source without a
+    // MAC must not erase it.
+    if let Some(mac) = item.mac.as_deref().and_then(normalize_mac) {
+        if is_arp_source(item.source) || device.mac.is_none() {
+            device.mac = Some(mac);
+        }
+    }
     if device.signals.ssdp.is_none() {
         device.signals.ssdp = item.os_hint.clone().filter(|hint| !hint.is_empty());
     }
@@ -251,6 +295,7 @@ mod tests {
             }),
             os_hint: None,
             model: None,
+            mac: None,
         };
         observe(&mut snapshot, &scope, item.clone());
         observe(&mut snapshot, &scope, item.clone());

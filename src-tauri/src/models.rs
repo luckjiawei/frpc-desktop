@@ -86,10 +86,15 @@ pub struct DiscoveryOs {
 pub struct DiscoverySignals {
     pub ssh: Option<String>,
     pub http: Option<String>,
+    pub http_title: Option<String>,
     pub smb: Option<(u8, u8, u16)>,
     pub ssdp: Option<String>,
     /// Apple device model from mDNS `_device-info._tcp` (e.g. `iPhone14,2`).
     pub model: Option<String>,
+    /// Subject of the TLS certificate on 443/8443, as "O=..., CN=...".
+    pub tls: Option<String>,
+    /// Version line from a VNC server on 5900.
+    pub vnc: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +109,18 @@ pub struct DiscoveredDevice {
     pub services: Vec<DiscoveredService>,
     pub expires_at: Option<String>,
     pub expired: bool,
+    /// Link-layer address of the host, lower-case colon separated. Only
+    /// available inside the same broadcast domain; empty when the neighbour
+    /// table has no entry for it.
+    pub mac: Option<String>,
+    /// Manufacturer derived from the MAC OUI or a self-announced name.
+    pub vendor: Option<String>,
+    /// Device kind (router, nas, printer, ...) derived from services, ports
+    /// and announced names. `None` when the evidence is not enough.
+    pub category: Option<String>,
+    /// What the vendor and category were derived from. Empty when the scan had
+    /// nothing to go on, which the UI presents as insufficient evidence.
+    pub evidence: Vec<DiscoveryOsEvidence>,
     pub os: Option<DiscoveryOs>,
     #[serde(skip)]
     pub signals: DiscoverySignals,
@@ -121,6 +138,8 @@ pub struct DiscoverySource {
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryBudget {
     pub candidate_addresses: usize,
+    /// Probes planned for this scan, so the UI can show "x / y".
+    pub probes_planned: usize,
     pub probes_started: usize,
     pub probes_completed: usize,
     pub rejected_addresses: usize,

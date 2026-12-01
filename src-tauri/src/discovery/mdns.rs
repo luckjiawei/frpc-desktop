@@ -13,15 +13,32 @@ use tokio::{
     time::Instant,
 };
 
-const BASE_TYPES: [&str; 8] = [
+// Every type asked for in one multicast query. Each entry costs a few bytes
+// but no extra round trip, so the list covers the device classes a LAN scan
+// needs to recognise (printers, media players, HomeKit accessories, shares).
+const BASE_TYPES: [&str; 22] = [
     "_http._tcp.local.",
     "_https._tcp.local.",
     "_ssh._tcp.local.",
     "_smb._tcp.local.",
+    "_afpovertcp._tcp.local.",
+    "_nfs._tcp.local.",
     "_ipp._tcp.local.",
     "_ipps._tcp.local.",
+    "_printer._tcp.local.",
+    "_scanner._tcp.local.",
+    "_workstation._tcp.local.",
+    "_rdp._tcp.local.",
+    "_airplay._tcp.local.",
+    "_raop._tcp.local.",
+    "_googlecast._tcp.local.",
+    "_hap._tcp.local.",
+    "_homekit._tcp.local.",
+    "_daap._tcp.local.",
     // Apple publishes hardware model identifiers (e.g. `model=iPhone14,2`).
     "_device-info._tcp.local.",
+    "_companion-link._tcp.local.",
+    "_sleep-proxy._udp.local.",
     "_services._dns-sd._udp.local.",
 ];
 const MAX_RECORDS: usize = 2048;
@@ -255,7 +272,9 @@ async fn family(
         return Err("addressFamilyUnavailable");
     }
     let (socket, destination) = sockets::udp(scope, ipv6, true).map_err(|_| "socketUnavailable")?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Answers arrive in well under a second on a quiet LAN; 1.5s keeps the
+    // passive phase inside the 2s collection window.
+    let deadline = Instant::now() + Duration::from_millis(1500);
     let mut queries = HashSet::new();
     let mut types: HashSet<String> = BASE_TYPES.iter().map(|s| s.to_string()).collect();
     let mut cache: HashMap<String, (Record, Instant)> = HashMap::new();
@@ -346,6 +365,7 @@ async fn family(
                             service: None,
                             os_hint: None,
                             model: None,
+                            mac: None,
                         })
                         .is_err()
                     {
@@ -398,6 +418,7 @@ async fn family(
                             }),
                             os_hint: None,
                             model: model.clone(),
+                            mac: None,
                         };
                         if tx.try_send(item).is_err() {
                             limited = true;

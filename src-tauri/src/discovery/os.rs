@@ -176,6 +176,16 @@ fn distro_family(lower: &str) -> Option<(&'static str, &'static str)> {
     None
 }
 
+/// Page title from an HTTP response: the cheapest hint about what a device is
+/// ("Synology DiskStation", "CUPS", "MERCURY router").
+pub fn parse_http_title(head: &str) -> Option<String> {
+    let lower = head.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open = start + lower[start..].find('>')? + 1;
+    let end = open + lower[open..].find("</title>")?;
+    sanitize(head.get(open..end)?, 80)
+}
+
 /// Device software clues that name an operating system directly.
 pub fn parse_ssh_banner(banner: &str) -> Option<(&'static str, &'static str, &'static str)> {
     let lower = banner.to_ascii_lowercase();
@@ -319,9 +329,29 @@ fn name_family(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Clarifies what could not be identified, so the UI never guesses silently.
+/// Fills the OS guess, then the vendor/category conclusions derived from the
+/// same signals. Kept as one entry point so callers cannot forget the second
+/// half and leave a device with no identity at all.
 pub fn finalize(device: &mut DiscoveredDevice) {
+    classify_os(device);
+    super::identify::finalize(device);
+}
+
+fn classify_os(device: &mut DiscoveredDevice) {
     let signals: DiscoverySignals = device.signals.clone();
     let mut evidence = Vec::new();
+
+    // Answers the device gave about itself, kept as evidence even when they do
+    // not name an operating system.
+    if let Some(tls) = signals.tls.as_deref() {
+        evidence.push(ev("tls", tls.to_string()));
+    }
+    if let Some(title) = signals.http_title.as_deref() {
+        evidence.push(ev("httpTitle", title.to_string()));
+    }
+    if let Some(vnc) = signals.vnc.as_deref() {
+        evidence.push(ev("vnc", vnc.to_string()));
+    }
 
     // An Apple device that announces its model is the strongest signal there
     // is; it also protects Macs from being mistaken for Windows via SMB.
@@ -450,6 +480,10 @@ mod tests {
             services: vec![],
             expires_at: None,
             expired: false,
+            mac: None,
+            vendor: None,
+            category: None,
+            evidence: Vec::new(),
             os: None,
             signals: DiscoverySignals::default(),
         }
@@ -586,6 +620,16 @@ mod tests {
         item.services = vec![service(3389, "refused")];
         finalize(&mut item);
         assert!(item.os.is_none());
+    }
+
+    #[test]
+    fn http_title_is_bounded_and_optional() {
+        assert_eq!(
+            parse_http_title("HTTP/1.1 200 OK\r\n\r\n<html><title> Synology DiskStation </title>"),
+            Some("Synology DiskStation".into())
+        );
+        assert_eq!(parse_http_title("<html><body>no title</body>"), None);
+        assert_eq!(parse_http_title("<title></title>"), None);
     }
 
     #[test]
