@@ -449,10 +449,23 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
             options,
         );
         tokio::pin!(future);
-        tokio::select! {
-            _ = &mut future => {}
-            _ = tokio::time::sleep_until(deadline) => timed_out = true,
-            _ = cancel.changed() => {}
+        let mut progress =
+            tokio::time::interval_at(tokio::time::Instant::now() + EVENT_PERIOD, EVENT_PERIOD);
+        progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                _ = tokio::time::sleep_until(deadline) => { timed_out = true; break; },
+                _ = &mut future => break,
+                _ = progress.tick() => {
+                    let mut snapshot = task.snapshot.lock().await;
+                    touch(&mut snapshot);
+                    if let Some(manager) = manager.upgrade() {
+                        manager.emit(&app, &snapshot);
+                    }
+                }
+            }
         }
     } else if tokio::time::Instant::now() >= deadline {
         timed_out = true;

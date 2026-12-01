@@ -1,15 +1,9 @@
-use super::{
-    interfaces::Scope,
-    os,
-    ports::Tier,
-    sockets,
-};
+use super::{interfaces::Scope, os, ports::Tier, sockets};
 use crate::models::{DiscoveryBudget, DiscoverySignals, DiscoverySnapshot};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::{
     collections::HashSet,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -208,7 +202,10 @@ fn banner_kind(port: u16) -> Banner {
 /// Builds the probe list for the current snapshot. Hosts come from whatever
 /// the passive sources and the active sweep already found; a port tier decides
 /// how many ports each host gets.
-fn plan(snapshot: &mut DiscoverySnapshot, tier: Tier) -> (Vec<(IpAddr, u16)>, HashSet<(IpAddr, u16)>) {
+fn plan(
+    snapshot: &mut DiscoverySnapshot,
+    tier: Tier,
+) -> (Vec<(IpAddr, u16)>, HashSet<(IpAddr, u16)>) {
     let mut candidates: Vec<IpAddr> = snapshot
         .devices
         .iter()
@@ -291,80 +288,69 @@ pub async fn run(
         return;
     }
     let total = tasks.len();
-    let limiter = Arc::new(RateLimiter::new(options.rate));
     let deadline = Instant::now() + options.budget;
-    let mut futures = FuturesUnordered::new();
-    let mut cancel = cancel;
-    let mut cancelled = false;
-    let mut budget_end = false;
+    let mut watcher = cancel.clone();
+    let reason = if *watcher.borrow() {
+        Some("stopped")
+    } else {
+        // Dropping the worker also drops its pending sockets. Apply one deadline
+        // to rate waits, connection attempts and banner reads alike.
+        tokio::select! {
+            biased;
+            _ = watcher.changed() => Some("stopped"),
+            _ = tokio::time::sleep_until(deadline) => Some("probeBudget"),
+            _ = run_tasks(scope, snapshot, cancel, options, tasks, announced) => None,
+        }
+    };
+    let mut snapshot = snapshot.lock().await;
+    if let Some(reason) = reason {
+        super::merge::warn(&mut snapshot, reason);
+    }
+    if snapshot.budget.probes_completed < total {
+        snapshot.partial = true;
+    }
+}
 
+async fn run_tasks(
+    scope: Scope,
+    snapshot: &Mutex<DiscoverySnapshot>,
+    mut cancel: watch::Receiver<bool>,
+    options: Options,
+    tasks: Vec<(IpAddr, u16)>,
+    announced: HashSet<(IpAddr, u16)>,
+) {
+    let limiter = RateLimiter::new(options.rate);
+    let mut futures = FuturesUnordered::new();
     for (ip, port) in tasks {
-        if *cancel.borrow() {
-            cancelled = true;
-            break;
-        }
-        if Instant::now() >= deadline {
-            budget_end = true;
-            break;
-        }
         // The number of in-flight probes is the concurrency limit: a finished
         // probe is recorded before the next one is pushed.
         while futures.len() >= CONCURRENCY {
-                let Some((ip, port, result, signals)) = next(&mut futures, &mut cancel).await else {
-                cancelled = true;
-                break;
+            let Some((ip, port, result, signals)) = futures.next().await else {
+                return;
             };
             let mut guard = snapshot.lock().await;
             record(&mut guard, ip, port, result, signals, &announced, &scope);
             guard.budget.probes_completed += 1;
         }
-        if cancelled {
-            break;
-        }
         if !limiter.acquire(&mut cancel).await {
-            cancelled = true;
-            break;
+            return;
         }
         let scope_ref = scope.clone();
         let timeout = options.connect_timeout;
         let banner_timeout = options.banner_timeout;
         let probe_cancel = cancel.clone();
         futures.push(async move {
-            let outcome = connect(&scope_ref, ip, port, timeout, banner_timeout, probe_cancel).await;
+            let outcome =
+                connect(&scope_ref, ip, port, timeout, banner_timeout, probe_cancel).await;
             (ip, port, outcome.0, outcome.1)
         });
         snapshot.lock().await.budget.probes_started += 1;
     }
 
-    while let Some((ip, port, result, signals)) = next(&mut futures, &mut cancel).await {
+    while let Some((ip, port, result, signals)) = futures.next().await {
         let mut guard = snapshot.lock().await;
         record(&mut guard, ip, port, result, signals, &announced, &scope);
         guard.budget.probes_completed += 1;
-    }
-    {
-        let mut snapshot = snapshot.lock().await;
-        if cancelled {
-            super::merge::warn(&mut snapshot, "stopped");
-        } else if budget_end {
-            super::merge::warn(&mut snapshot, "probeBudget");
-        }
-        if snapshot.budget.probes_completed < total {
-            snapshot.partial = true;
-        }
-    }
-}
-
-/// Drains one finished probe, or returns `None` when the scan was cancelled.
-async fn next<F>(futures: &mut FuturesUnordered<F>, cancel: &mut watch::Receiver<bool>) -> Option<F::Output>
-where
-    F: std::future::Future,
-{
-    if futures.is_empty() {
-        return None;
-    }
-    tokio::select! {
-        item = futures.next() => item,
-        _ = cancel.changed() => None,
     }
 }
 
@@ -418,7 +404,7 @@ async fn connect(
             };
         }
     }
-    let mut stream = match TcpStream::from_std(socket.into()) {
+    let stream = match TcpStream::from_std(socket.into()) {
         Ok(s) => s,
         Err(_) => return ("unreachable", empty()),
     };
@@ -499,7 +485,10 @@ async fn banner(
                 if kind == Banner::Http {
                     // Stop at the header block, or once a small body arrived:
                     // the title lives in the first kilobytes.
-                    if buffer[..read].windows(4).any(|window| window == b"\r\n\r\n") && read >= 512
+                    if buffer[..read]
+                        .windows(4)
+                        .any(|window| window == b"\r\n\r\n")
+                        && read >= 512
                     {
                         break;
                     }
@@ -783,14 +772,63 @@ mod tests {
         assert!(!limiter.acquire(&mut receiver).await);
     }
 
-    #[test]
-    fn budget_gate_stops_the_scan_without_reporting_timeout() {
-        // A zero probe budget leaves every planned probe unfinished, which the
-        // caller reports as "probeBudget" rather than a timed-out scan.
+    async fn interrupted_rate_wait(user_cancel: bool) {
+        let scope = interfaces::test_scope();
+        let mut snapshot = crate::discovery::new_snapshot("test", &scope);
+        crate::discovery::merge::observe(
+            &mut snapshot,
+            &scope,
+            crate::discovery::merge::Observation {
+                address: "192.168.4.3".parse().unwrap(),
+                name: String::new(),
+                source: "neighbor",
+                ttl: None,
+                service: None,
+                os_hint: None,
+            },
+        );
+        let snapshot = Mutex::new(snapshot);
+        let (cancel, receiver) = watch::channel(false);
         let options = Options {
-            budget: Duration::ZERO,
+            rate: 1,
+            budget: if user_cancel {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(30)
+            },
             ..Options::default()
         };
-        assert!(options.budget.is_zero());
+        let scan = run(scope, &snapshot, receiver, options);
+        let signal = async {
+            if user_cancel {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                cancel.send_replace(true);
+            }
+        };
+        tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::join!(scan, signal);
+        })
+        .await
+        .expect("rate wait must respect cancellation and the scan budget");
+        let snapshot = snapshot.lock().await;
+        assert_eq!(snapshot.budget.probes_started, 1);
+        assert!(snapshot.budget.probes_completed < snapshot.budget.probes_planned);
+        assert!(snapshot.partial);
+        let reason = if user_cancel {
+            "stopped"
+        } else {
+            "probeBudget"
+        };
+        assert!(snapshot.warnings.iter().any(|warning| warning == reason));
+    }
+
+    #[tokio::test]
+    async fn budget_interrupts_an_in_progress_rate_wait() {
+        interrupted_rate_wait(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_an_in_progress_rate_wait() {
+        interrupted_rate_wait(true).await;
     }
 }

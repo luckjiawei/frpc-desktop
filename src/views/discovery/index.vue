@@ -691,7 +691,8 @@ const currentMapping = computed(() =>
           {{
             t("discovery.probes", {
               completed: snapshot.budget.probesCompleted,
-              planned: snapshot.budget.probesPlanned || snapshot.budget.probesStarted,
+              planned:
+                snapshot.budget.probesPlanned || snapshot.budget.probesStarted,
               addresses: snapshot.budget.candidateAddresses
             })
           }}
