@@ -267,7 +267,16 @@ export default {
       light: "Light",
       dark: "Dark",
       auto: "System"
-    }
+    },
+    lockNow: "Lock now"
+  },
+  appLock: {
+    title: "Frpc Desktop is locked",
+    description: "Enter your app lock password to continue.",
+    passwordPlaceholder: "Password",
+    unlock: "Unlock",
+    empty: "Enter your password",
+    incorrect: "Incorrect password"
   },
   home: {
     uptime: {
@@ -335,7 +344,46 @@ export default {
   },
   system: {
     title: {
+      security: "Security",
       data: "Data"
+    },
+    security: {
+      appLock: {
+        label: "App lock",
+        description:
+          "Require a password to unlock the app when it starts or when you lock it manually.",
+        enabled: "Enabled",
+        disabled: "Not set",
+        set: "Set password",
+        change: "Change password",
+        remove: "Remove",
+        lockOnStartup: "Lock on startup",
+        lockOnStartupHint: "Ask for the password the next time the app starts.",
+        autoLock: "Auto lock",
+        autoLockHint:
+          "Lock the app after this period without activity. Choose Off to disable.",
+        autoLockOff: "Off",
+        autoLockMinutes: "{count} minutes",
+        setTitle: "Set App Lock Password",
+        changeTitle: "Change App Lock Password",
+        removeTitle: "Remove App Lock",
+        currentPassword: "Current password",
+        newPassword: "New password",
+        confirmPassword: "Confirm new password",
+        passwordHint:
+          "At least 6 characters. The password cannot be recovered if you forget it.",
+        currentRequired: "Enter your current password",
+        newRequired: "Enter a new password",
+        newLength: "Use 6 to 128 characters",
+        confirmRequired: "Enter the new password again",
+        confirmMismatch: "The two passwords do not match",
+        incorrect: "Incorrect password",
+        setSuccess: "App lock password set",
+        changeSuccess: "App lock password changed",
+        removeSuccess: "App lock removed",
+        removeHint: "Enter the current password to remove the app lock.",
+        removeRequired: "Enter your current password"
+      }
     },
     resetAllHint:
       "Deletes all instances, proxies and system settings. Downloaded frpc versions are kept.",

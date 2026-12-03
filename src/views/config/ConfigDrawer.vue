@@ -108,7 +108,9 @@ const defaultFormData: ConfigEditorData = {
     silentStartup: false,
     autoConnectOnStartup: false,
     language: "en-US",
-    appLogLevel: "info"
+    appLogLevel: "info",
+    lockOnStartup: true,
+    autoLockMinutes: 0
   },
   user: ""
 };

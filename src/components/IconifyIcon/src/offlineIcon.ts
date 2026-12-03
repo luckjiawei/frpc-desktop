@@ -59,6 +59,7 @@ import chevronRightRounded from "@iconify-icons/material-symbols/chevron-right-r
 import scheduleOutline from "@iconify-icons/material-symbols/schedule-outline";
 import dnsOutline from "@iconify-icons/material-symbols/dns-outline";
 import lanOutline from "@iconify-icons/material-symbols/lan-outline";
+import lockOutline from "@iconify-icons/material-symbols/lock-outline";
 import terminalRounded from "@iconify-icons/material-symbols/terminal-rounded";
 import arrowForwardRounded from "@iconify-icons/material-symbols/arrow-forward-rounded";
 import powerSettingsNewRounded from "@iconify-icons/material-symbols/power-settings-new-rounded";
@@ -118,6 +119,7 @@ addIcon("chevron-right-rounded", chevronRightRounded);
 addIcon("schedule-outline", scheduleOutline);
 addIcon("dns-outline", dnsOutline);
 addIcon("lan-outline", lanOutline);
+addIcon("lock-outline", lockOutline);
 addIcon("terminal-rounded", terminalRounded);
 addIcon("arrow-forward-rounded", arrowForwardRounded);
 addIcon("power-settings-new-rounded", powerSettingsNewRounded);

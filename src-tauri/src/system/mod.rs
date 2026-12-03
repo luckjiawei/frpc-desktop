@@ -1,3 +1,4 @@
+pub mod app_lock;
 pub mod detector;
 pub mod logger;
 mod usage;

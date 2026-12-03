@@ -220,6 +220,22 @@ export const ipcRouters: IpcRouters = {
       path: "system/completeGuide",
       controller: "systemController.completeGuide"
     },
+    getAppLockStatus: {
+      path: "system/getAppLockStatus",
+      controller: "systemController.getAppLockStatus"
+    },
+    setAppLockPassword: {
+      path: "system/setAppLockPassword",
+      controller: "systemController.setAppLockPassword"
+    },
+    removeAppLockPassword: {
+      path: "system/removeAppLockPassword",
+      controller: "systemController.removeAppLockPassword"
+    },
+    verifyAppLockPassword: {
+      path: "system/verifyAppLockPassword",
+      controller: "systemController.verifyAppLockPassword"
+    },
     openAppData: {
       path: "system/openAppData",
       controller: "systemController.openAppData"
@@ -251,5 +267,9 @@ export const listeners: Listeners = {
   watchSystemUsage: {
     listenerMethod: "systemService.getSystemUsage",
     channel: "system:watchSystemUsage"
+  },
+  appLock: {
+    listenerMethod: "appLock.lock",
+    channel: "app:lock"
   }
 };

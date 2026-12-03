@@ -360,6 +360,28 @@ pub struct FrpcSystemConfiguration {
     /// Verbosity of the application log, independent of instance log levels.
     #[serde(default = "default_app_log_level")]
     pub app_log_level: String,
+    /// Whether the app asks for the lock password on the next start. Ignored
+    /// when no password is set.
+    #[serde(default = "default_lock_on_startup")]
+    pub lock_on_startup: bool,
+    /// Inactivity period in minutes before the app locks itself. `0` disables
+    /// auto-lock. Ignored when no password is set.
+    #[serde(default)]
+    pub auto_lock_minutes: i64,
+}
+
+fn default_lock_on_startup() -> bool {
+    true
+}
+
+/// App-lock state exposed to the renderer. The password hash itself never
+/// leaves the backend.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppLockStatus {
+    pub enabled: bool,
+    pub lock_on_startup: bool,
+    pub auto_lock_minutes: i64,
 }
 
 fn default_language() -> String {
@@ -382,6 +404,8 @@ impl Default for FrpcSystemConfiguration {
             auto_connect_on_startup: false,
             language: default_language(),
             app_log_level: default_app_log_level(),
+            lock_on_startup: default_lock_on_startup(),
+            auto_lock_minutes: 0,
         }
     }
 }
