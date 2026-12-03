@@ -7,7 +7,8 @@ pub async fn collect(
     tx: mpsc::Sender<Observation>,
     cancel: watch::Receiver<bool>,
 ) -> SourceReport {
-    let result = platform(&scope, cancel).await;    match result {
+    let result = platform(&scope, cancel).await;
+    match result {
         Ok((entries, limited)) => {
             let mut limited = limited;
             for (address, stale, mac) in entries {
@@ -114,7 +115,7 @@ async fn command(
 async fn platform(
     scope: &Scope,
     cancel: watch::Receiver<bool>,
-) -> Result<(Vec<(IpAddr, bool)>, bool), &'static str> {
+) -> Result<(Vec<(IpAddr, bool, Option<String>)>, bool), &'static str> {
     let (arp, ndp) = tokio::join!(
         command("/usr/sbin/arp", &["-an"], cancel.clone()),
         command("/usr/sbin/ndp", &["-an"], cancel)
