@@ -324,7 +324,8 @@ export default {
         lockOnStartup: "启动时锁定",
         lockOnStartupHint: "下次启动应用时需要输入密码。",
         autoLock: "自动锁定",
-        autoLockHint: "无操作达到该时长后自动锁定应用，选择“关闭”则不自动锁定。",
+        autoLockHint:
+          "无操作达到该时长后自动锁定应用，选择“关闭”则不自动锁定。",
         autoLockOff: "关闭",
         autoLockMinutes: "{count} 分钟",
         setTitle: "设置应用锁密码",
