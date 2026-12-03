@@ -1,12 +1,14 @@
 <script lang="ts" setup>
 import IconifyIconOffline from "@/components/IconifyIcon/src/iconifyIconOffline";
 import Breadcrumb from "@/layout/compoenets/Breadcrumb.vue";
+import { useAppLockStore } from "@/store/appLock";
 import { useFrpcDesktopStore } from "@/store/frpcDesktop";
 import { normalizeLanguage } from "@/lang";
-import { on, send } from "@/utils/ipcUtils";
+import { on, request, send } from "@/utils/ipcUtils";
 import { useDebounceFn } from "@vueuse/core";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { onMounted, onUnmounted, ref } from "vue";
+import type { FormInstance, FormRules } from "element-plus";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ipcRouters } from "@/core/IpcRouter";
 
@@ -16,6 +18,7 @@ defineOptions({
 
 const { t } = useI18n();
 const frpcDesktopStore = useFrpcDesktopStore();
+const appLockStore = useAppLockStore();
 const loading = ref(true);
 const saving = ref(false);
 const formData = ref<FrpcSystemConfiguration>({
@@ -23,10 +26,17 @@ const formData = ref<FrpcSystemConfiguration>({
   silentStartup: false,
   autoConnectOnStartup: false,
   language: "en-US",
-  appLogLevel: "info"
+  appLogLevel: "info",
+  lockOnStartup: true,
+  autoLockMinutes: 0
 });
 
 const appLogLevels = ["error", "warn", "info", "debug"] as const;
+const autoLockOptions = [0, 1, 5, 10, 15, 30, 60];
+const autoLockLabel = (minutes: number) =>
+  minutes === 0
+    ? t("system.security.appLock.autoLockOff")
+    : t("system.security.appLock.autoLockMinutes", { count: minutes });
 const listenerCleanups: Array<() => void> = [];
 
 const loadConfig = () => {
@@ -64,6 +74,149 @@ const handleResetAll = () => {
     .catch(() => {});
 };
 
+const passwordDialogVisible = ref(false);
+const passwordFormRef = ref<FormInstance>();
+const passwordSaving = ref(false);
+const passwordError = ref("");
+const passwordForm = reactive({
+  currentPassword: "",
+  newPassword: "",
+  confirmPassword: ""
+});
+const isChangingPassword = computed(() => appLockStore.enabled);
+
+const passwordRules = computed<FormRules>(() => ({
+  currentPassword: appLockStore.enabled
+    ? [
+        {
+          required: true,
+          message: t("system.security.appLock.currentRequired"),
+          trigger: "blur"
+        }
+      ]
+    : [],
+  newPassword: [
+    {
+      required: true,
+      message: t("system.security.appLock.newRequired"),
+      trigger: "blur"
+    },
+    {
+      min: 6,
+      max: 128,
+      message: t("system.security.appLock.newLength"),
+      trigger: "blur"
+    }
+  ],
+  confirmPassword: [
+    {
+      required: true,
+      message: t("system.security.appLock.confirmRequired"),
+      trigger: "blur"
+    },
+    {
+      validator: (_rule, value: string, callback) => {
+        if (value !== passwordForm.newPassword) {
+          callback(new Error(t("system.security.appLock.confirmMismatch")));
+          return;
+        }
+        callback();
+      },
+      trigger: "blur"
+    }
+  ]
+}));
+
+const openPasswordDialog = () => {
+  passwordForm.currentPassword = "";
+  passwordForm.newPassword = "";
+  passwordForm.confirmPassword = "";
+  passwordError.value = "";
+  passwordDialogVisible.value = true;
+  nextTick(() => passwordFormRef.value?.clearValidate());
+};
+
+const submitPassword = async () => {
+  if (!passwordFormRef.value || passwordSaving.value) {
+    return;
+  }
+  try {
+    await passwordFormRef.value.validate();
+  } catch {
+    return;
+  }
+  const wasEnabled = appLockStore.enabled;
+  passwordSaving.value = true;
+  passwordError.value = "";
+  try {
+    const response = await request(ipcRouters.SYSTEM.setAppLockPassword, {
+      currentPassword: passwordForm.currentPassword || undefined,
+      newPassword: passwordForm.newPassword
+    });
+    if (response.bizCode === "A1000") {
+      passwordDialogVisible.value = false;
+      ElMessage.success(
+        t(
+          wasEnabled
+            ? "system.security.appLock.changeSuccess"
+            : "system.security.appLock.setSuccess"
+        )
+      );
+      appLockStore.refresh();
+    } else if (response.bizCode === "B1009") {
+      passwordError.value = t("system.security.appLock.incorrect");
+    } else {
+      passwordError.value = response.message;
+    }
+  } catch (error) {
+    passwordError.value =
+      error instanceof Error ? error.message : String(error);
+  } finally {
+    passwordSaving.value = false;
+  }
+};
+
+const removeDialogVisible = ref(false);
+const removePassword = ref("");
+const removeSaving = ref(false);
+const removeError = ref("");
+
+const openRemoveDialog = () => {
+  removePassword.value = "";
+  removeError.value = "";
+  removeDialogVisible.value = true;
+};
+
+const submitRemove = async () => {
+  if (removeSaving.value) {
+    return;
+  }
+  if (!removePassword.value) {
+    removeError.value = t("system.security.appLock.removeRequired");
+    return;
+  }
+  removeSaving.value = true;
+  removeError.value = "";
+  try {
+    const response = await request(ipcRouters.SYSTEM.removeAppLockPassword, {
+      password: removePassword.value
+    });
+    if (response.bizCode === "A1000") {
+      removeDialogVisible.value = false;
+      ElMessage.success(t("system.security.appLock.removeSuccess"));
+      appLockStore.refresh();
+    } else if (response.bizCode === "B1009") {
+      removeError.value = t("system.security.appLock.incorrect");
+    } else {
+      removeError.value = response.message;
+    }
+  } catch (error) {
+    removeError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    removeSaving.value = false;
+  }
+};
+
 onMounted(() => {
   listenerCleanups.push(
     on(ipcRouters.SYSTEM.getSystemConfig, (data: FrpcSystemConfiguration) => {
@@ -86,6 +239,7 @@ onMounted(() => {
           message: t("config.message.saveSuccess")
         });
         frpcDesktopStore.getLanguage();
+        appLockStore.refresh();
       },
       (_bizCode: string, message: string) => {
         saving.value = false;
@@ -226,6 +380,92 @@ onUnmounted(() => {
             </el-col>
 
             <el-col :span="24">
+              <div class="h2">{{ t("system.title.security") }}</div>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item :label="t('system.security.appLock.label')">
+                <div class="flex flex-col gap-3 items-start">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <el-tag
+                      :type="appLockStore.enabled ? 'success' : 'info'"
+                      size="small"
+                      effect="plain"
+                    >
+                      {{
+                        t(
+                          appLockStore.enabled
+                            ? "system.security.appLock.enabled"
+                            : "system.security.appLock.disabled"
+                        )
+                      }}
+                    </el-tag>
+                    <span class="text-xs text-text_color_secondary">
+                      {{ t("system.security.appLock.description") }}
+                    </span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <el-button @click="openPasswordDialog">
+                      {{
+                        t(
+                          appLockStore.enabled
+                            ? "system.security.appLock.change"
+                            : "system.security.appLock.set"
+                        )
+                      }}
+                    </el-button>
+                    <el-button
+                      v-if="appLockStore.enabled"
+                      type="danger"
+                      plain
+                      @click="openRemoveDialog"
+                    >
+                      {{ t("system.security.appLock.remove") }}
+                    </el-button>
+                  </div>
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item :label="t('system.security.appLock.lockOnStartup')">
+                <div class="flex flex-col gap-1 items-start">
+                  <el-switch
+                    v-model="formData.lockOnStartup"
+                    :active-text="t('common.yes')"
+                    :inactive-text="t('common.no')"
+                    inline-prompt
+                    :disabled="!appLockStore.enabled"
+                    @change="handleChange"
+                  />
+                  <span class="text-xs text-text_color_secondary">
+                    {{ t("system.security.appLock.lockOnStartupHint") }}
+                  </span>
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item :label="t('system.security.appLock.autoLock')">
+                <div class="flex flex-col gap-1 items-start">
+                  <el-select
+                    v-model="formData.autoLockMinutes"
+                    class="!w-[200px]"
+                    :disabled="!appLockStore.enabled"
+                    @change="handleChange"
+                  >
+                    <el-option
+                      v-for="minutes in autoLockOptions"
+                      :key="minutes"
+                      :label="autoLockLabel(minutes)"
+                      :value="minutes"
+                    />
+                  </el-select>
+                  <span class="text-xs text-text_color_secondary">
+                    {{ t("system.security.appLock.autoLockHint") }}
+                  </span>
+                </div>
+              </el-form-item>
+            </el-col>
+
+            <el-col :span="24">
               <div class="h2">{{ t("system.title.data") }}</div>
             </el-col>
             <el-col :span="24">
@@ -255,7 +495,193 @@ onUnmounted(() => {
             </el-col>
           </el-row>
         </el-form>
+
+        <el-dialog
+          v-model="passwordDialogVisible"
+          width="440px"
+          :close-on-click-modal="!passwordSaving"
+          :close-on-press-escape="!passwordSaving"
+          :show-close="!passwordSaving"
+        >
+          <template #header="{ titleId, titleClass }">
+            <div class="flex gap-3 items-center pr-6">
+              <span class="app-lock-dialog-icon" aria-hidden="true">
+                <IconifyIconOffline icon="lock-outline" />
+              </span>
+              <h2 :id="titleId" :class="titleClass" class="font-semibold">
+                {{
+                  t(
+                    isChangingPassword
+                      ? "system.security.appLock.changeTitle"
+                      : "system.security.appLock.setTitle"
+                  )
+                }}
+              </h2>
+            </div>
+          </template>
+          <el-form
+            ref="passwordFormRef"
+            :model="passwordForm"
+            :rules="passwordRules"
+            label-position="top"
+            @submit.prevent
+          >
+            <el-form-item
+              v-if="isChangingPassword"
+              :label="t('system.security.appLock.currentPassword')"
+              prop="currentPassword"
+            >
+              <el-input
+                v-model="passwordForm.currentPassword"
+                type="password"
+                show-password
+                autocomplete="current-password"
+                @keyup.enter="submitPassword"
+              />
+            </el-form-item>
+            <el-form-item
+              :label="t('system.security.appLock.newPassword')"
+              prop="newPassword"
+            >
+              <el-input
+                v-model="passwordForm.newPassword"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                @keyup.enter="submitPassword"
+              />
+            </el-form-item>
+            <el-form-item
+              :label="t('system.security.appLock.confirmPassword')"
+              prop="confirmPassword"
+            >
+              <el-input
+                v-model="passwordForm.confirmPassword"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                @keyup.enter="submitPassword"
+              />
+            </el-form-item>
+            <p class="app-lock-dialog-hint">
+              {{ t("system.security.appLock.passwordHint") }}
+            </p>
+            <el-text
+              v-if="passwordError"
+              class="block mt-2"
+              type="danger"
+              size="small"
+              role="alert"
+            >
+              {{ passwordError }}
+            </el-text>
+          </el-form>
+          <template #footer>
+            <el-button
+              :disabled="passwordSaving"
+              @click="passwordDialogVisible = false"
+            >
+              {{ t("common.cancel") }}
+            </el-button>
+            <el-button
+              type="primary"
+              :loading="passwordSaving"
+              @click="submitPassword"
+            >
+              {{ t("common.confirm") }}
+            </el-button>
+          </template>
+        </el-dialog>
+
+        <el-dialog
+          v-model="removeDialogVisible"
+          width="420px"
+          :close-on-click-modal="!removeSaving"
+          :close-on-press-escape="!removeSaving"
+          :show-close="!removeSaving"
+        >
+          <template #header="{ titleId, titleClass }">
+            <div class="flex gap-3 items-center pr-6">
+              <span class="app-lock-dialog-icon is-danger" aria-hidden="true">
+                <IconifyIconOffline icon="lock-outline" />
+              </span>
+              <h2 :id="titleId" :class="titleClass" class="font-semibold">
+                {{ t("system.security.appLock.removeTitle") }}
+              </h2>
+            </div>
+          </template>
+          <div class="flex flex-col gap-4">
+            <p class="remove-dialog-description">
+              {{ t("system.security.appLock.removeHint") }}
+            </p>
+            <el-form label-position="top" @submit.prevent>
+              <el-form-item
+                :label="t('system.security.appLock.currentPassword')"
+                class="!mb-0"
+              >
+                <el-input
+                  v-model="removePassword"
+                  type="password"
+                  show-password
+                  autocomplete="current-password"
+                  :disabled="removeSaving"
+                  @keyup.enter="submitRemove"
+                />
+              </el-form-item>
+            </el-form>
+            <el-text v-if="removeError" type="danger" size="small" role="alert">
+              {{ removeError }}
+            </el-text>
+          </div>
+          <template #footer>
+            <el-button
+              :disabled="removeSaving"
+              @click="removeDialogVisible = false"
+            >
+              {{ t("common.cancel") }}
+            </el-button>
+            <el-button
+              type="danger"
+              :loading="removeSaving"
+              @click="submitRemove"
+            >
+              {{ t("system.security.appLock.remove") }}
+            </el-button>
+          </template>
+        </el-dialog>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.app-lock-dialog-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--app-radius);
+  color: var(--app-primary-text);
+  background: var(--app-primary-soft);
+  font-size: 24px;
+
+  &.is-danger {
+    color: var(--el-color-danger);
+    background: var(--el-color-danger-light-9);
+  }
+}
+
+.app-lock-dialog-hint {
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.remove-dialog-description {
+  color: var(--el-text-color-regular);
+  line-height: 1.6;
+}
+</style>

@@ -11,7 +11,7 @@ use crate::db::DbManager;
 use crate::discovery::DiscoveryManager;
 use crate::downloader::VersionManager;
 use crate::models::{
-    ApiResponse, CloudflaredSettings, FrpcProxy, FrpcSystemConfiguration,
+    ApiResponse, AppLockStatus, CloudflaredSettings, FrpcProxy, FrpcSystemConfiguration,
     OpenSourceFrpcDesktopServer, TunnelStatus,
 };
 use crate::process::RuntimeManager;
@@ -640,7 +640,11 @@ async fn handle_ipc_send(
             if !crate::system::logger::is_valid_level(&config.app_log_level) {
                 return ApiResponse::fail("B1000", "Invalid app log level");
             }
+            if !crate::system::app_lock::is_valid_auto_lock_minutes(config.auto_lock_minutes) {
+                return ApiResponse::fail("B1000", "Invalid auto lock minutes");
+            }
             let conn = state.db.conn();
+            let lock_enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
             match AppConfigRepository::save_system_config(&conn, &config) {
                 Ok(()) => {
                     use tauri_plugin_autostart::ManagerExt;
@@ -650,7 +654,7 @@ async fn handle_ipc_send(
                         let _ = app.autolaunch().disable();
                     }
                     crate::system::logger::set_level(&config.app_log_level);
-                    let _ = crate::refresh_tray_menu(app, &config.language);
+                    let _ = crate::refresh_tray_menu(app, &config.language, lock_enabled);
                     ApiResponse::success(serde_json::to_value(&config).unwrap_or(Value::Null))
                 }
                 Err(e) => ApiResponse::internal_error(e.to_string()),
@@ -674,9 +678,10 @@ async fn handle_ipc_send(
                 _ => "en-US".to_string(),
             };
             let conn = state.db.conn();
+            let lock_enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
             match AppConfigRepository::save_language(&conn, &lang) {
                 Ok(()) => {
-                    let _ = crate::refresh_tray_menu(app, &lang);
+                    let _ = crate::refresh_tray_menu(app, &lang, lock_enabled);
                     ApiResponse::success_empty()
                 }
                 Err(e) => ApiResponse::internal_error(e.to_string()),
@@ -1210,6 +1215,124 @@ async fn handle_ipc_send(
             match AppConfigRepository::save_guide_completed(&conn) {
                 Ok(()) => ApiResponse::success_empty(),
                 Err(e) => ApiResponse::internal_error(e.to_string()),
+            }
+        }
+        "system/getAppLockStatus" => {
+            let conn = state.db.conn();
+            let enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
+            let config = AppConfigRepository::get_system_config(&conn).ok();
+            let lock_on_startup = config
+                .as_ref()
+                .map(|config| config.lock_on_startup)
+                .unwrap_or(true);
+            let auto_lock_minutes = config
+                .as_ref()
+                .map(|config| config.auto_lock_minutes)
+                .unwrap_or(0);
+            ApiResponse::success(
+                serde_json::to_value(AppLockStatus {
+                    enabled,
+                    lock_on_startup,
+                    auto_lock_minutes,
+                })
+                .unwrap_or(Value::Null),
+            )
+        }
+        "system/setAppLockPassword" => {
+            let new_password = args
+                .as_ref()
+                .and_then(|v| v.get("newPassword"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Err(message) = crate::system::app_lock::validate_new_password(new_password) {
+                return ApiResponse::fail("B1000", message);
+            }
+            let current_password = args
+                .as_ref()
+                .and_then(|v| v.get("currentPassword"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (existing_hash, language) = {
+                let conn = state.db.conn();
+                let hash = match AppConfigRepository::get_app_lock_hash(&conn) {
+                    Ok(hash) => hash,
+                    Err(e) => return ApiResponse::internal_error(e.to_string()),
+                };
+                let language = AppConfigRepository::get_system_config(&conn)
+                    .map(|config| config.language)
+                    .unwrap_or_else(|_| "en-US".to_string());
+                (hash, language)
+            };
+            if let Some(hash) = existing_hash {
+                if !crate::system::app_lock::verify_password(current_password, &hash) {
+                    return ApiResponse::fail("B1009", "Incorrect password");
+                }
+            }
+            let hash = match crate::system::app_lock::hash_password(new_password) {
+                Ok(hash) => hash,
+                Err(e) => return ApiResponse::internal_error(e),
+            };
+            {
+                let conn = state.db.conn();
+                if let Err(e) = AppConfigRepository::save_app_lock_hash(&conn, &hash) {
+                    return ApiResponse::internal_error(e.to_string());
+                }
+            }
+            let _ = crate::refresh_tray_menu(app, &language, true);
+            ApiResponse::success_empty()
+        }
+        "system/removeAppLockPassword" => {
+            let password = args
+                .as_ref()
+                .and_then(|v| v.get("password"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (existing_hash, language) = {
+                let conn = state.db.conn();
+                let hash = match AppConfigRepository::get_app_lock_hash(&conn) {
+                    Ok(hash) => hash,
+                    Err(e) => return ApiResponse::internal_error(e.to_string()),
+                };
+                let language = AppConfigRepository::get_system_config(&conn)
+                    .map(|config| config.language)
+                    .unwrap_or_else(|_| "en-US".to_string());
+                (hash, language)
+            };
+            let Some(hash) = existing_hash else {
+                return ApiResponse::fail("B1000", "App lock is not set");
+            };
+            if !crate::system::app_lock::verify_password(password, &hash) {
+                return ApiResponse::fail("B1009", "Incorrect password");
+            }
+            {
+                let conn = state.db.conn();
+                if let Err(e) = AppConfigRepository::remove_app_lock_hash(&conn) {
+                    return ApiResponse::internal_error(e.to_string());
+                }
+            }
+            let _ = crate::refresh_tray_menu(app, &language, false);
+            ApiResponse::success_empty()
+        }
+        "system/verifyAppLockPassword" => {
+            let password = args
+                .as_ref()
+                .and_then(|v| v.get("password"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let existing_hash = {
+                let conn = state.db.conn();
+                match AppConfigRepository::get_app_lock_hash(&conn) {
+                    Ok(hash) => hash,
+                    Err(e) => return ApiResponse::internal_error(e.to_string()),
+                }
+            };
+            let Some(hash) = existing_hash else {
+                return ApiResponse::fail("B1000", "App lock is not set");
+            };
+            if crate::system::app_lock::verify_password(password, &hash) {
+                ApiResponse::success(Value::Bool(true))
+            } else {
+                ApiResponse::fail("B1009", "Incorrect password")
             }
         }
         "system/openAppData" => {

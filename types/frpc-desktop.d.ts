@@ -54,6 +54,17 @@ interface FrpcSystemConfiguration {
   autoConnectOnStartup: boolean;
   language: string;
   appLogLevel: "error" | "warn" | "info" | "debug";
+  lockOnStartup: boolean;
+  /** 无操作后自动锁定的分钟数；0 表示关闭 */
+  autoLockMinutes: number;
+}
+
+/** 应用锁状态；密码哈希只保存在后端 */
+interface AppLockStatus {
+  enabled: boolean;
+  lockOnStartup: boolean;
+  /** 无操作后自动锁定的分钟数；0 表示关闭 */
+  autoLockMinutes: number;
 }
 
 type FrpcDesktopServer = BaseEntity &

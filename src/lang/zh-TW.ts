@@ -52,7 +52,16 @@ export default {
       light: "淺色",
       dark: "深色",
       auto: "跟隨系統"
-    }
+    },
+    lockNow: "立即鎖定"
+  },
+  appLock: {
+    title: "Frpc Desktop 已鎖定",
+    description: "請輸入應用程式鎖定密碼以繼續。",
+    passwordPlaceholder: "密碼",
+    unlock: "解鎖",
+    empty: "請輸入密碼",
+    incorrect: "密碼錯誤"
   },
   home: {
     uptime: {
@@ -117,7 +126,44 @@ export default {
   },
   system: {
     title: {
+      security: "安全性",
       data: "資料"
+    },
+    security: {
+      appLock: {
+        label: "應用程式鎖定",
+        description: "啟動應用程式或手動鎖定後，需要輸入密碼才能繼續使用。",
+        enabled: "已啟用",
+        disabled: "未設定",
+        set: "設定密碼",
+        change: "變更密碼",
+        remove: "移除",
+        lockOnStartup: "啟動時鎖定",
+        lockOnStartupHint: "下次啟動應用程式時需要輸入密碼。",
+        autoLock: "自動鎖定",
+        autoLockHint:
+          "無操作達到此時間後自動鎖定應用程式，選擇「關閉」則不自動鎖定。",
+        autoLockOff: "關閉",
+        autoLockMinutes: "{count} 分鐘",
+        setTitle: "設定應用程式鎖定密碼",
+        changeTitle: "變更應用程式鎖定密碼",
+        removeTitle: "移除應用程式鎖定",
+        currentPassword: "目前密碼",
+        newPassword: "新密碼",
+        confirmPassword: "確認新密碼",
+        passwordHint: "至少 6 個字元。密碼無法找回，請妥善保管。",
+        currentRequired: "請輸入目前密碼",
+        newRequired: "請輸入新密碼",
+        newLength: "密碼長度為 6 到 128 個字元",
+        confirmRequired: "請再次輸入新密碼",
+        confirmMismatch: "兩次輸入的密碼不一致",
+        incorrect: "密碼錯誤",
+        setSuccess: "應用程式鎖定密碼已設定",
+        changeSuccess: "應用程式鎖定密碼已變更",
+        removeSuccess: "應用程式鎖定已移除",
+        removeHint: "請輸入目前密碼以移除應用程式鎖定。",
+        removeRequired: "請輸入目前密碼"
+      }
     },
     resetAllHint: "刪除所有實例、代理與系統設定。已下載的 frpc 版本會保留。",
     alert: {

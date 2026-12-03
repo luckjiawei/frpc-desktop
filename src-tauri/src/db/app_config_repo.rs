@@ -49,12 +49,27 @@ impl AppConfigRepository {
             .cloned()
             .unwrap_or_else(default_app_log_level);
 
+        let lock_on_startup = values
+            .get("lock_on_startup")
+            .map(|v| v != "false" && v != "0")
+            .unwrap_or(true);
+
+        let auto_lock_minutes = values
+            .get("auto_lock_minutes")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|minutes| {
+                (0..=crate::system::app_lock::MAX_AUTO_LOCK_MINUTES).contains(minutes)
+            })
+            .unwrap_or(0);
+
         Ok(FrpcSystemConfiguration {
             launch_at_startup,
             silent_startup,
             auto_connect_on_startup,
             language,
             app_log_level,
+            lock_on_startup,
+            auto_lock_minutes,
         })
     }
 
@@ -87,6 +102,58 @@ impl AppConfigRepository {
             "app_log_level",
             "string",
             &config.app_log_level,
+        )?;
+        Self::upsert(
+            conn,
+            "desktop",
+            "lock_on_startup",
+            "boolean",
+            &config.lock_on_startup.to_string(),
+        )?;
+        Self::upsert(
+            conn,
+            "desktop",
+            "auto_lock_minutes",
+            "integer",
+            &config.auto_lock_minutes.to_string(),
+        )?;
+        Ok(())
+    }
+
+    /// Whether an app-lock password has been configured. Only the Argon2 PHC
+    /// string is stored, so the original password cannot be recovered.
+    pub fn has_app_lock(conn: &Connection) -> Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM t_frpcd_app_config
+               WHERE scope_type = 'global' AND scope_id IS NULL AND namespace = 'desktop'
+                 AND config_key = 'app_lock_hash' AND deleted_at IS NULL)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn get_app_lock_hash(conn: &Connection) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT config_value FROM t_frpcd_app_config
+             WHERE scope_type = 'global' AND scope_id IS NULL AND namespace = 'desktop'
+               AND config_key = 'app_lock_hash' AND deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
+    pub fn save_app_lock_hash(conn: &Connection, hash: &str) -> Result<()> {
+        Self::upsert(conn, "desktop", "app_lock_hash", "string", hash)
+    }
+
+    pub fn remove_app_lock_hash(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "DELETE FROM t_frpcd_app_config
+             WHERE scope_type = 'global' AND scope_id IS NULL AND namespace = 'desktop'
+               AND config_key = 'app_lock_hash'",
+            [],
         )?;
         Ok(())
     }
@@ -183,6 +250,42 @@ mod tests {
                 .app_log_level,
             "warn"
         );
+
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_lock_hash_round_trips_and_keeps_startup_default() {
+        let dir = std::env::temp_dir().join(format!("frpc_applock_{}", uuid::Uuid::new_v4()));
+        let db = DbManager::init(&dir).unwrap();
+        let conn = db.conn();
+
+        assert!(!AppConfigRepository::has_app_lock(&conn).unwrap());
+        let defaults = AppConfigRepository::get_system_config(&conn).unwrap();
+        assert!(defaults.lock_on_startup);
+        assert_eq!(defaults.auto_lock_minutes, 0);
+
+        AppConfigRepository::save_app_lock_hash(&conn, "$argon2id$test").unwrap();
+        assert!(AppConfigRepository::has_app_lock(&conn).unwrap());
+        assert_eq!(
+            AppConfigRepository::get_app_lock_hash(&conn)
+                .unwrap()
+                .as_deref(),
+            Some("$argon2id$test")
+        );
+
+        let mut config = AppConfigRepository::get_system_config(&conn).unwrap();
+        config.lock_on_startup = false;
+        config.auto_lock_minutes = 15;
+        AppConfigRepository::save_system_config(&conn, &config).unwrap();
+        let saved = AppConfigRepository::get_system_config(&conn).unwrap();
+        assert!(!saved.lock_on_startup);
+        assert_eq!(saved.auto_lock_minutes, 15);
+
+        AppConfigRepository::remove_app_lock_hash(&conn).unwrap();
+        assert!(!AppConfigRepository::has_app_lock(&conn).unwrap());
 
         drop(conn);
         drop(db);

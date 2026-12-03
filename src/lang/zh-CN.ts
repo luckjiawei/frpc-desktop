@@ -235,7 +235,16 @@ export default {
       light: "浅色",
       dark: "深色",
       auto: "跟随系统"
-    }
+    },
+    lockNow: "立即锁定"
+  },
+  appLock: {
+    title: "Frpc Desktop 已锁定",
+    description: "请输入应用锁密码以继续。",
+    passwordPlaceholder: "密码",
+    unlock: "解锁",
+    empty: "请输入密码",
+    incorrect: "密码错误"
   },
   home: {
     uptime: {
@@ -300,7 +309,43 @@ export default {
   },
   system: {
     title: {
+      security: "安全",
       data: "数据"
+    },
+    security: {
+      appLock: {
+        label: "应用锁",
+        description: "启动应用或手动锁定后，需要输入密码才能继续使用。",
+        enabled: "已启用",
+        disabled: "未设置",
+        set: "设置密码",
+        change: "修改密码",
+        remove: "移除",
+        lockOnStartup: "启动时锁定",
+        lockOnStartupHint: "下次启动应用时需要输入密码。",
+        autoLock: "自动锁定",
+        autoLockHint: "无操作达到该时长后自动锁定应用，选择“关闭”则不自动锁定。",
+        autoLockOff: "关闭",
+        autoLockMinutes: "{count} 分钟",
+        setTitle: "设置应用锁密码",
+        changeTitle: "修改应用锁密码",
+        removeTitle: "移除应用锁",
+        currentPassword: "当前密码",
+        newPassword: "新密码",
+        confirmPassword: "确认新密码",
+        passwordHint: "至少 6 个字符。密码无法找回，请妥善保管。",
+        currentRequired: "请输入当前密码",
+        newRequired: "请输入新密码",
+        newLength: "密码长度为 6 到 128 个字符",
+        confirmRequired: "请再次输入新密码",
+        confirmMismatch: "两次输入的密码不一致",
+        incorrect: "密码错误",
+        setSuccess: "应用锁密码已设置",
+        changeSuccess: "应用锁密码已修改",
+        removeSuccess: "应用锁已移除",
+        removeHint: "请输入当前密码以移除应用锁。",
+        removeRequired: "请输入当前密码"
+      }
     },
     resetAllHint: "删除所有实例、代理和系统设置，已下载的 frpc 版本会保留。",
     alert: {

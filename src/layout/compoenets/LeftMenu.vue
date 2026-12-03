@@ -3,6 +3,7 @@ import { IconifyIconOffline } from "@/components/IconifyIcon";
 import { ipcRouters } from "@/core/IpcRouter";
 import Intro from "@/intro";
 import router from "@/router";
+import { useAppLockStore } from "@/store/appLock";
 import { useSystemUsageStore } from "@/store/systemUsage";
 import { ThemeMode, useThemeStore } from "@/store/theme";
 import { on, send } from "@/utils/ipcUtils";
@@ -18,6 +19,7 @@ defineComponent({
 });
 
 // const frpcDesktopStore = useFrpcDesktopStore();
+const appLockStore = useAppLockStore();
 const systemUsageStore = useSystemUsageStore();
 const themeStore = useThemeStore();
 const { t } = useI18n();
@@ -220,6 +222,16 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="menu-actions">
+        <el-button
+          v-if="appLockStore.enabled"
+          text
+          circle
+          :aria-label="t('layout.lockNow')"
+          :title="t('layout.lockNow')"
+          @click="appLockStore.lock()"
+        >
+          <IconifyIconOffline icon="lock-outline" />
+        </el-button>
         <el-dropdown
           trigger="click"
           :placement="collapsed ? 'right-end' : 'top-start'"

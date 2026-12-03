@@ -559,6 +559,8 @@ mod tests {
                 auto_connect_on_startup: true,
                 language: "zh-CN".to_string(),
                 app_log_level: "info".to_string(),
+                lock_on_startup: true,
+                auto_lock_minutes: 0,
             },
             // Previous frpc values must not leak into the imported file.
             server_addr: "old.example.test".to_string(),

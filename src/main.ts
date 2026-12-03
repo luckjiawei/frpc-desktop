@@ -1,4 +1,5 @@
 import { useFrpcDesktopStore } from "@/store/frpcDesktop";
+import { useAppLockStore } from "@/store/appLock";
 import { useTunnelStore } from "@/store/tunnel";
 import "animate.css";
 import { createPinia } from "pinia";
@@ -42,6 +43,8 @@ app
 
     const systemUsageStore = useSystemUsageStore();
     systemUsageStore.onListenerSystemUsage();
+
+    useAppLockStore().init();
 
     postMessage({ payload: "removeLoading" }, "*");
   })

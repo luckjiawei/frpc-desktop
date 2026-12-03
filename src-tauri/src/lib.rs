@@ -17,27 +17,45 @@ use std::path::PathBuf;
 use system::SystemService;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// Tray menu labels follow the language saved in the app config.
-fn tray_labels(language: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+fn tray_labels(
+    language: &str,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
     if language == "zh-CN" {
-        ("显示主窗口", "全部启动", "全部停止", "退出")
+        ("显示主窗口", "全部启动", "全部停止", "锁定", "退出")
     } else if language == "zh-TW" {
-        ("顯示主視窗", "全部啟動", "全部停止", "結束")
+        ("顯示主視窗", "全部啟動", "全部停止", "鎖定", "結束")
     } else {
-        ("Show Window", "Start All", "Stop All", "Quit")
+        ("Show Window", "Start All", "Stop All", "Lock", "Quit")
     }
 }
 
-/// Rebuild the tray menu so its labels match `language`.
-pub fn refresh_tray_menu(app: &tauri::AppHandle, language: &str) -> tauri::Result<()> {
-    let (show, start_all, stop_all, quit) = tray_labels(language);
+/// Rebuild the tray menu so its labels match `language`. The lock entry is
+/// only present once an app-lock password has been configured.
+pub fn refresh_tray_menu(
+    app: &tauri::AppHandle,
+    language: &str,
+    lock_enabled: bool,
+) -> tauri::Result<()> {
+    let (show, start_all, stop_all, lock, quit) = tray_labels(language);
     let show_i = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
     let start_all_i = MenuItem::with_id(app, "startAll", start_all, true, None::<&str>)?;
     let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, true, None::<&str>)?;
+    let lock_i = MenuItem::with_id(app, "lock", lock, true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &quit_i])?;
+    let menu = if lock_enabled {
+        Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &lock_i, &quit_i])?
+    } else {
+        Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &quit_i])?
+    };
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_menu(Some(menu))?;
     }
@@ -115,19 +133,27 @@ pub fn run() {
             SystemService::start_usage_poller(app.handle().clone());
 
             // Build Tray: labels follow the language saved in the app config
-            let language = {
+            let (language, lock_enabled) = {
                 let state = app.state::<AppState>();
                 let conn = state.db.conn();
-                db::app_config_repo::AppConfigRepository::get_system_config(&conn)
+                let language = db::app_config_repo::AppConfigRepository::get_system_config(&conn)
                     .map(|config| config.language)
-                    .unwrap_or_else(|_| "en-US".to_string())
+                    .unwrap_or_else(|_| "en-US".to_string());
+                let lock_enabled =
+                    db::app_config_repo::AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
+                (language, lock_enabled)
             };
-            let (show, start_all, stop_all, quit) = tray_labels(&language);
+            let (show, start_all, stop_all, lock, quit) = tray_labels(&language);
             let show_i = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
             let start_all_i = MenuItem::with_id(app, "startAll", start_all, true, None::<&str>)?;
             let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, true, None::<&str>)?;
+            let lock_i = MenuItem::with_id(app, "lock", lock, true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &quit_i])?;
+            let menu = if lock_enabled {
+                Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &lock_i, &quit_i])?
+            } else {
+                Menu::with_items(app, &[&show_i, &start_all_i, &stop_all_i, &quit_i])?
+            };
 
             let tray_builder = TrayIconBuilder::with_id("main")
                 .menu(&menu)
@@ -162,6 +188,17 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             runtime.stop_all(&app_handle).await;
                         });
+                    }
+                    "lock" => {
+                        // The renderer owns the locked state; this only asks it
+                        // to cover the UI. It is a no-op before the window has
+                        // finished loading its listeners.
+                        let _ = app.emit(
+                            "app:lock",
+                            crate::models::ApiResponse::<serde_json::Value>::success(
+                                serde_json::Value::Null,
+                            ),
+                        );
                     }
                     "quit" => {
                         let runtime = app.state::<AppState>().runtime.clone();
