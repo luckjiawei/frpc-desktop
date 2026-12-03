@@ -49,8 +49,9 @@ export function useProxyMappings() {
     index.value.get(`${normalizeHost(address)}:${port}`)?.length || 0;
 
   const countFor = (device: DiscoveredDevice) =>
-    device.services.filter(service => lookup(service.targetAddress, service.port))
-      .length;
+    device.services.filter(service =>
+      lookup(service.targetAddress, service.port)
+    ).length;
 
   /**
    * A proxy on the same port but another host. Proxy names are user-chosen, so

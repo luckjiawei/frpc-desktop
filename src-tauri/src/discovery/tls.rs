@@ -49,9 +49,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
         )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 
@@ -75,11 +73,7 @@ fn config() -> Option<Arc<rustls::ClientConfig>> {
 /// Reads the server certificate and returns "O=..., CN=..." (whichever parts
 /// the certificate actually has). `None` means no usable certificate, which is
 /// reported as unknown rather than guessed.
-pub async fn read_certificate(
-    stream: TcpStream,
-    ip: IpAddr,
-    timeout: Duration,
-) -> Option<String> {
+pub async fn read_certificate(stream: TcpStream, ip: IpAddr, timeout: Duration) -> Option<String> {
     let Some(config) = config() else {
         return None;
     };

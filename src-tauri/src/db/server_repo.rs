@@ -33,12 +33,6 @@ impl ServerRepository {
             password: "".to_string(),
             pprof_enable: false,
         };
-        let mut meta = HashMap::new();
-        meta.insert(
-            "token".to_string(),
-            serde_json::Value::String("".to_string()),
-        );
-        server.metadatas = meta;
         server
     }
 

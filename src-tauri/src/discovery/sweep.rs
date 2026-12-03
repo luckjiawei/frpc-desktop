@@ -34,12 +34,19 @@ const ALIVE_TIMEOUT: Duration = Duration::from_millis(150);
 const ARP_SETTLE: Duration = Duration::from_millis(150);
 /// One /24 is 254 hosts; the cap only matters when several networks overlap.
 const MAX_TARGETS: usize = 1024;
+/// Explicitly requested extra ranges are bounded like the reference scan: the
+/// first 256 addresses keep the sweep comparable to a normal refusal result.
+const MAX_EXTRA_TARGETS: usize = 256;
 
-/// Every usable IPv4 host address of the scope, at most one /24 per network.
-/// A wider interface (a /16, a VPN /20) is deliberately cut down to its own
-/// /24: the product scans the local segment, not somebody's whole site.
-pub fn targets(scope: &Scope) -> Vec<Ipv4Addr> {
+/// Every usable IPv4 host address of the scope, at most one /24 per local
+/// network plus the first 256 addresses of the extra ranges. A wider local
+/// interface (a /16, a VPN /20) is deliberately cut down to its own /24: the
+/// product scans the local segment, not somebody's whole site.
+///
+/// The bool is true when a cap was hit, so the caller can report a warning.
+pub fn targets(scope: &Scope) -> (Vec<Ipv4Addr>, bool) {
     let mut out: Vec<Ipv4Addr> = Vec::new();
+    let mut limited = false;
     let own: Vec<Ipv4Addr> = scope
         .networks
         .iter()
@@ -58,17 +65,41 @@ pub fn targets(scope: &Scope) -> Vec<Ipv4Addr> {
             if own.contains(&address) || !scope.allows(IpAddr::V4(address)) {
                 continue;
             }
-            out.push(address);
             if out.len() >= MAX_TARGETS {
-                out.sort_unstable();
-                out.dedup();
-                return out;
+                limited = true;
+                break;
             }
+            out.push(address);
+        }
+    }
+    let mut extra = 0;
+    'extra: for network in &scope.extra_networks {
+        let netdev::ipnet::IpNet::V4(net) = network else {
+            continue;
+        };
+        let start = u32::from(net.network());
+        let end = u32::from(net.broadcast());
+        let (first, last) = if net.prefix_len() >= 31 {
+            (start, end)
+        } else {
+            (start + 1, end - 1)
+        };
+        for value in first..=last {
+            if extra >= MAX_EXTRA_TARGETS || out.len() >= MAX_TARGETS {
+                limited = true;
+                break 'extra;
+            }
+            let address = Ipv4Addr::from(value);
+            if own.contains(&address) || !scope.allows(IpAddr::V4(address)) {
+                continue;
+            }
+            out.push(address);
+            extra += 1;
         }
     }
     out.sort_unstable();
     out.dedup();
-    out
+    (out, limited)
 }
 
 fn observe(address: IpAddr, mac: Option<String>) -> Observation {
@@ -88,7 +119,7 @@ pub async fn sweep(
     tx: mpsc::Sender<Observation>,
     cancel: watch::Receiver<bool>,
 ) -> SourceReport {
-    let targets = targets(&scope);
+    let (targets, targets_limited) = targets(&scope);
     if targets.is_empty() {
         return SourceReport {
             source: "active",
@@ -97,7 +128,7 @@ pub async fn sweep(
             reason: None,
         };
     }
-    let mut limited = false;
+    let mut limited = targets_limited;
     // The neighbour collector reads the ARP table in parallel; the poke below
     // only makes sure silent hosts leave an ARP entry for it to find.
     poke(&scope, &targets, &cancel);
@@ -242,7 +273,8 @@ async fn connect_ok(
         Ok(socket) => socket,
         Err(_) => return false,
     };
-    if sockets::bind_interface(&socket, scope, false).is_err() || socket.set_nonblocking(true).is_err()
+    if sockets::bind_interface(&socket, scope, false).is_err()
+        || socket.set_nonblocking(true).is_err()
     {
         return false;
     }
@@ -278,7 +310,8 @@ mod tests {
     #[test]
     fn targets_cover_one_slash_24_and_skip_own_address() {
         let scope = interfaces::test_scope();
-        let targets = targets(&scope);
+        let (targets, limited) = targets(&scope);
+        assert!(!limited);
         assert_eq!(targets.len(), 253);
         assert!(!targets.contains(&"192.168.4.2".parse().unwrap()));
         assert!(targets.contains(&"192.168.4.1".parse().unwrap()));
@@ -291,12 +324,35 @@ mod tests {
     fn a_wider_interface_is_cut_down_to_its_own_slash_24() {
         let mut scope = interfaces::test_scope();
         scope.networks = vec!["10.20.30.40/16".parse().unwrap()];
-        let targets = targets(&scope);
+        let (targets, limited) = targets(&scope);
+        assert!(!limited);
         assert_eq!(targets.len(), 253);
         assert!(!targets.contains(&"10.20.30.40".parse().unwrap()));
         assert!(targets.iter().all(|address| {
             let octets = address.octets();
             octets[0] == 10 && octets[1] == 20 && octets[2] == 30
         }));
+    }
+
+    #[test]
+    fn extra_networks_are_swept_with_a_cap() {
+        let mut scope = interfaces::test_scope();
+        scope.extra_networks = vec!["192.168.200.0/24".parse().unwrap()];
+        let (extra_24, limited) = targets(&scope);
+        assert!(!limited);
+        assert!(extra_24.contains(&"192.168.200.1".parse().unwrap()));
+        assert!(extra_24.contains(&"192.168.200.254".parse().unwrap()));
+        assert!(!extra_24.contains(&"192.168.200.0".parse().unwrap()));
+        assert!(!extra_24.contains(&"192.168.200.255".parse().unwrap()));
+
+        // The first 256 addresses of a /16 are swept, then the cap is reported.
+        scope.extra_networks = vec!["10.99.0.0/16".parse().unwrap()];
+        let (capped, capped_limited) = targets(&scope);
+        assert!(capped_limited);
+        let extra: Vec<_> = capped
+            .iter()
+            .filter(|address| address.octets()[..2] == [10, 99])
+            .collect();
+        assert_eq!(extra.len(), MAX_EXTRA_TARGETS);
     }
 }

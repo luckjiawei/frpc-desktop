@@ -280,9 +280,21 @@ async fn handle_ipc_send(
                 .and_then(|v| v.get("networkVersion"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            let extra_networks: Vec<String> = args
+                .as_ref()
+                .and_then(|v| v.get("extraNetworks"))
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             match state
                 .discovery
-                .start(request_id, scope_id, network_version)
+                .start(request_id, scope_id, network_version, &extra_networks)
                 .await
             {
                 Ok(snapshot) => {
@@ -316,6 +328,18 @@ async fn handle_ipc_send(
                 .and_then(|v| v.get("target"))
                 .and_then(Value::as_str)
                 .and_then(|value| value.parse::<std::net::IpAddr>().ok());
+            let extra_networks: Vec<String> = args
+                .as_ref()
+                .and_then(|v| v.get("extraNetworks"))
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             let Some(target) = target else {
                 return ApiResponse::fail_with_data(
                     "B1000",
@@ -325,7 +349,13 @@ async fn handle_ipc_send(
             };
             match state
                 .discovery
-                .start_deep(request_id, scope_id, network_version, target)
+                .start_deep(
+                    request_id,
+                    scope_id,
+                    network_version,
+                    target,
+                    &extra_networks,
+                )
                 .await
             {
                 Ok(snapshot) => {
@@ -603,7 +633,7 @@ async fn handle_ipc_send(
                     return ApiResponse::internal_error(format!("Invalid system payload: {}", e))
                 }
             };
-            if !matches!(config.language.as_str(), "zh-CN" | "en-US") {
+            if !matches!(config.language.as_str(), "zh-CN" | "zh-TW" | "en-US") {
                 return ApiResponse::fail("B1000", "Invalid language");
             }
             if !crate::system::logger::is_valid_level(&config.app_log_level) {

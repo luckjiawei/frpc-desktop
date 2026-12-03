@@ -7,18 +7,22 @@ export default {
   discovery: {
     lan: {
       refresh: "Refresh",
-      subtitle: "Find services on your network and create proxies directly",
       searching: "Discovering devices and services…",
       stale: "Showing the previous result while rediscovering…",
-      failed: "Discovery did not finish. Check the source status below and retry.",
-      restored: "Restored {hosts} hosts and {ports} ports, {mapped} already mapped",
+      failed:
+        "Discovery did not finish. Expand “More options” to check the source status, then retry.",
+      restored:
+        "Restored {hosts} hosts and {ports} ports, {mapped} already mapped",
       checking: "checking for changes",
-      maybeSame: "Possibly the same proxy “{name}” · {target} (address changed)",
+      maybeSame:
+        "Possibly the same proxy “{name}” · {target} (address changed)",
       updatedAt: "Updated {time}",
       justNow: "just now",
       minutesAgo: "{count} min ago",
       searchPlaceholder: "Search host, address, port or service",
       onlyUnmapped: "Unmapped only",
+      onlyIpv4: "IPv4 only",
+      onlyIpv6: "IPv6 only",
       osUnknown: "Unknown system",
       maybeName: "Possibly {name}",
       moreProxies: "{count} proxies",
@@ -26,25 +30,21 @@ export default {
       mappedOf: "{mapped}/{total} mapped",
       portCount: "{count} ports",
       lastSeenAt: "Seen {time}",
-      why: "Why this is {name}",
-      whyGuess: "Why it might be {name}",
-      whyNot: "Why it could not be identified",
-      whyNote:
-        "Evidence comes from the device's own answers and is labelled by strength. A version is shown only when the device reports it.",
-      whyNotNote:
-        "When nothing can be identified the generic icon is shown; the system is never guessed from a port alone.",
       mapped: "Mapped",
       mappedTo: "Proxy “{name}” · {tunnel} · local {target}",
       viewProxy: "View proxy",
       recreateHint: "Create the proxy again with this port",
       mappedNote:
         "“Mapped” means an existing proxy already targets this host and port; creating another one would conflict.",
-      osNote: "System information comes from the device itself and is informational only.",
+      osNote:
+        "System information comes from the device itself and is informational only.",
       identity: "Device identity",
       vendor: "Vendor",
       category: "Type",
       mac: "MAC address",
       insufficient: "Not enough evidence",
+      whyNote:
+        "Vendor and type come from the device's own answers, its MAC prefix and open ports; each conclusion lists the evidence above.",
       deepScan: "Deep scan all ports",
       deepScanHint:
         "This host only, 65,535 ports, may take tens of seconds; you can stop it at any time.",
@@ -59,6 +59,10 @@ export default {
         network: "Network device"
       },
       more: "More options",
+      extraNetworks: "Extra networks",
+      extraNetworksPlaceholder: "e.g. 192.168.200.0/24 or 192.168.200.*",
+      extraNetworksHint:
+        "Private IPv4 only, up to 4 ranges. Edited ranges are re-probed through the selected interface automatically. Scans may take longer.",
       confidence: {
         high: "Reliable",
         medium: "Likely",
@@ -126,7 +130,6 @@ export default {
       "No matching services. A device record alone cannot create a proxy.",
     neighborHint: "Neighbor record; current reachability unknown",
     portHint: "Possibly {protocol} (port hint)",
-    announcedProtocol: "Announced protocol: {protocol}",
     announced: "Announced service",
     createProxy: "Create proxy",
     createInstance: "Create an instance",
@@ -200,6 +203,8 @@ export default {
         "Discovery is unavailable. Check your network and permissions, then try again.",
       invalidArguments:
         "The discovery scope is no longer valid. Reload the available interfaces by discovering again.",
+      invalidNetworks:
+        "Invalid extra networks: private IPv4 only, up to 4 ranges, prefix /16 or narrower.",
       notFound: "This scan has expired. Discover again to get fresh results.",
       activationExpired: "The scan did not start in time. Discover again.",
       forbidden:
@@ -214,6 +219,8 @@ export default {
         "The result size limit was reached; this snapshot is truncated.",
       candidateLimit:
         "Only a limited number of candidate addresses were checked.",
+      extraAddressLimit:
+        "Too many extra network addresses; only the first 256 were checked.",
       probeLimit:
         "The TCP check budget was reached; remaining ports were not checked.",
       sourceLimit: "A discovery source reached its record limit.",
@@ -254,7 +261,7 @@ export default {
       title: "Proxy"
     },
     discovery: {
-      title: "LAN Discovery"
+      title: "Discovery"
     },
     download: {
       title: "Download"
@@ -683,15 +690,10 @@ export default {
         label: "Multi-user",
         requireMessage: "Please select whether to enable multi-user"
       },
-      metadatasToken: {
-        label: "User Token",
-        requireMessage: "Please enter user token",
-        placeholder: "Please enter user token"
-      },
       metadatas: {
         label: "Custom Metadata",
         description:
-          "Key/value pairs passed to frps through the [metadatas] table. In multi-user mode, token is configured above.",
+          "Key/value pairs passed to frps through the [metadatas] table.",
         keyPlaceholder: "Key",
         valuePlaceholder: "Value",
         valueLabel: "Value for {key}",
@@ -701,18 +703,55 @@ export default {
         remove: "Remove metadata",
         empty: "No custom metadata",
         keyRequired: "Please enter a metadata key",
-        keyDuplicate: "This metadata key already exists",
-        keyReserved: "In multi-user mode, token is configured above"
+        keyDuplicate: "This metadata key already exists"
       },
       authMethod: {
         label: "Auth Method",
         requireMessage: "Please select auth method",
         none: "None",
-        token: "Token"
+        token: "Token",
+        oidc: "OIDC"
       },
       authToken: {
         label: "Token",
         requireMessage: "Please enter token"
+      },
+      authOidc: {
+        versionTooOld:
+          "This instance uses frpc {version}, older than 0.52.0. This app's OIDC config format requires frpc 0.52.0 or newer; upgrade frpc first.",
+        versionUnknown:
+          "The frpc version cannot be confirmed. This app's OIDC config format requires frpc 0.52.0 or newer.",
+        clientID: {
+          label: "Client ID",
+          placeholder: "OIDC client ID, usually the registered user name"
+        },
+        clientIDRequireMessage: "Please enter the Client ID",
+        clientSecret: {
+          label: "Client Secret",
+          placeholder: "OIDC client secret"
+        },
+        clientSecretRequireMessage: "Please enter the Client Secret",
+        tokenEndpointURL: {
+          label: "Token Endpoint URL",
+          placeholder: "https://example.com/oidc/token.php"
+        },
+        tokenEndpointURLRequireMessage: "Please enter the Token Endpoint URL",
+        tokenEndpointURLPatternMessage:
+          "Please enter an address starting with http:// or https://",
+        audience: {
+          label: "Audience",
+          placeholder: "Optional, for example afrp.net"
+        },
+        scope: {
+          label: "Scope",
+          placeholder: "Optional, for example afrp"
+        },
+        additionalEndpointParams: {
+          label: "Additional Endpoint Parameters",
+          description:
+            "Written to auth.oidc.additionalEndpointParams and sent with the token request.",
+          empty: "No additional endpoint parameters"
+        }
       },
       logLevel: {
         label: "Log Level",
@@ -816,7 +855,12 @@ export default {
       },
       systemLanguage: {
         label: "System Language",
-        requireMessage: "Please select system language"
+        requireMessage: "Please select system language",
+        options: {
+          zhCN: "Chinese (Simplified)",
+          zhTW: "Chinese (Traditional)",
+          enUS: "English"
+        }
       },
       appLogLevel: {
         label: "App Log Level",

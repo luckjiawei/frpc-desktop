@@ -115,7 +115,11 @@ fn announced(device: &DiscoveredDevice) -> Vec<String> {
     texts
 }
 
-fn vendor_of(device: &DiscoveredDevice, texts: &[String], evidence: &mut Vec<DiscoveryOsEvidence>) -> Option<String> {
+fn vendor_of(
+    device: &DiscoveredDevice,
+    texts: &[String],
+    evidence: &mut Vec<DiscoveryOsEvidence>,
+) -> Option<String> {
     if let Some(mac) = device.mac.as_deref() {
         evidence.push(ev("mac", mac.to_string()));
         if let Some(vendor) = oui::vendor(mac) {
@@ -158,11 +162,9 @@ fn category_of(
         .map(|service| service.protocol_hint.as_deref().unwrap_or("tcp"))
         .collect();
     for (port, category) in PORT_CATEGORIES {
-        if device
-            .services
-            .iter()
-            .any(|service| service.verification == "tcpReachable" && service.port.to_string() == port)
-        {
+        if device.services.iter().any(|service| {
+            service.verification == "tcpReachable" && service.port.to_string() == port
+        }) {
             evidence.push(ev("port", port.to_string()));
             return Some(category);
         }
@@ -198,7 +200,11 @@ pub fn finalize(device: &mut DiscoveredDevice) {
         evidence.push(ev("tls", os::sanitize(&tls, 96).unwrap_or(tls)));
     }
     for item in evidence {
-        if device.evidence.iter().any(|existing| existing.kind == item.kind && existing.value == item.value) {
+        if device
+            .evidence
+            .iter()
+            .any(|existing| existing.kind == item.kind && existing.value == item.value)
+        {
             continue;
         }
         device.evidence.push(item);

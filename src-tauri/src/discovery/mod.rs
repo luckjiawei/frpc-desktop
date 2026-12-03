@@ -37,6 +37,9 @@ const COLLECT_WINDOW: Duration = Duration::from_secs(2);
 /// COLLECT_WINDOW this keeps a full /24 inside the 8s acceptance line: dead
 /// addresses never reach this phase because the active sweep drops them.
 const PROBE_BUDGET: Duration = Duration::from_secs(5);
+/// Extra ranges are user-requested and can hold up to 256 more addresses, so
+/// they get a longer ceiling; the scan still ends as soon as probing is done.
+const EXTRA_PROBE_BUDGET: Duration = Duration::from_secs(30);
 /// Budget for a user-triggered deep scan of a single host.
 const DEEP_PROBE_BUDGET: Duration = Duration::from_secs(60);
 const ACTIVATION_WINDOW: Duration = Duration::from_secs(15);
@@ -118,9 +121,17 @@ impl DiscoveryManager {
         request_id: &str,
         scope_id_value: &str,
         version: &str,
+        extra_networks: &[String],
     ) -> Result<DiscoverySnapshot, &'static str> {
-        self.start_with(request_id, scope_id_value, version, ports::Tier::Top100, None)
-            .await
+        self.start_with(
+            request_id,
+            scope_id_value,
+            version,
+            ports::Tier::Top100,
+            None,
+            extra_networks,
+        )
+        .await
     }
 
     /// Single-host deep scan. Only reachable from a device card, and only for
@@ -132,12 +143,20 @@ impl DiscoveryManager {
         scope_id_value: &str,
         version: &str,
         target: std::net::IpAddr,
+        extra_networks: &[String],
     ) -> Result<DiscoverySnapshot, &'static str> {
         if !matches!(target, std::net::IpAddr::V4(_)) {
             return Err("invalidArguments");
         }
-        self.start_with(request_id, scope_id_value, version, ports::Tier::All, Some(target))
-            .await
+        self.start_with(
+            request_id,
+            scope_id_value,
+            version,
+            ports::Tier::All,
+            Some(target),
+            extra_networks,
+        )
+        .await
     }
 
     async fn start_with(
@@ -147,10 +166,13 @@ impl DiscoveryManager {
         version: &str,
         tier: ports::Tier,
         target: Option<std::net::IpAddr>,
+        extra_networks: &[String],
     ) -> Result<DiscoverySnapshot, &'static str> {
         if !valid_request_id(request_id) {
             return Err("invalidArguments");
         }
+        let extra_networks =
+            interfaces::parse_extra_networks(extra_networks).map_err(|_| "invalidNetworks")?;
         let current = self.scopes();
         if version != current.network_version {
             return Err("networkChanged");
@@ -170,6 +192,7 @@ impl DiscoveryManager {
         }
         scope.public.scope_id = scope_id_value.into();
         scope.public.network_version = version.into();
+        scope.extra_networks = extra_networks;
         let scope = scope.clone();
         if let Some(target) = target {
             if !scope.allows(target) {
@@ -419,8 +442,10 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
     }
     options.budget = if options.tier == ports::Tier::All {
         DEEP_PROBE_BUDGET
-    } else {
+    } else if task.scope.extra_networks.is_empty() {
         PROBE_BUDGET
+    } else {
+        EXTRA_PROBE_BUDGET
     };
     let deadline = tokio::time::Instant::now() + COLLECT_WINDOW + options.budget;
     let (tx, mut rx) = mpsc::channel::<Observation>(CHANNEL_CAPACITY);
@@ -458,11 +483,7 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
     let expected_sources = if task.target.is_some() {
         3
     } else {
-        workers.spawn(sweep::sweep(
-            task.scope.clone(),
-            tx.clone(),
-            source_cancel,
-        ));
+        workers.spawn(sweep::sweep(task.scope.clone(), tx.clone(), source_cancel));
         4
     };
     drop(tx);
@@ -644,6 +665,7 @@ mod tests {
         assert_eq!(COLLECT_WINDOW, Duration::from_secs(2));
         assert_eq!(PROBE_BUDGET, Duration::from_secs(5));
         assert!(COLLECT_WINDOW + PROBE_BUDGET <= Duration::from_secs(8));
+        assert!(COLLECT_WINDOW + EXTRA_PROBE_BUDGET <= Duration::from_secs(45));
         assert_eq!(EVENT_PERIOD, Duration::from_millis(500));
         assert_eq!(ACTIVATION_WINDOW, Duration::from_secs(15));
     }

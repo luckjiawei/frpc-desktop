@@ -17,7 +17,7 @@ const requestId = () =>
   globalThis.crypto?.randomUUID?.() ??
   `request-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-export function useDiscovery() {
+export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
   const scopes = ref<DiscoveryScope[]>([]);
   const scopeId = ref("");
   const snapshot = ref<DiscoverySnapshot | null>(null);
@@ -137,6 +137,7 @@ export function useDiscovery() {
         requestId: requestId(),
         scopeId: scopeId.value,
         networkVersion,
+        extraNetworks: options.extraNetworks?.() ?? [],
         ...(target ? { target } : {})
       }
     );
