@@ -53,21 +53,6 @@ export function useProxyMappings() {
       lookup(service.targetAddress, service.port)
     ).length;
 
-  /**
-   * A proxy on the same port but another host. Proxy names are user-chosen, so
-   * the name is never part of the test; the hint just points at the likely
-   * match and the row itself still shows the discovered service name.
-   */
-  const similar = (address: string, port: number) => {
-    const host = normalizeHost(address);
-    return (
-      mappings.value.find(
-        mapping =>
-          mapping.localPort === port && normalizeHost(mapping.localIP) !== host
-      ) || null
-    );
-  };
-
   async function fetchAll() {
     const frpc = tunnels.frpcTunnels;
     const results = await Promise.all(
@@ -118,7 +103,6 @@ export function useProxyMappings() {
     load,
     lookup,
     countAt,
-    countFor,
-    similar
+    countFor
   };
 }

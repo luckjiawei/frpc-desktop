@@ -100,6 +100,7 @@ type DiscoverySnapshot = {
     probesCompleted: number;
     rejectedAddresses: number;
   };
+  deepScans: string[];
   truncated: boolean;
   partial: boolean;
   warnings: string[];

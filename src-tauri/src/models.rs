@@ -158,6 +158,9 @@ pub struct DiscoverySnapshot {
     pub devices: Vec<DiscoveredDevice>,
     pub sources: Vec<DiscoverySource>,
     pub budget: DiscoveryBudget,
+    /// Addresses with a single-host deep scan in flight, so the UI can show a
+    /// per-device loading state without replacing the whole snapshot.
+    pub deep_scans: Vec<String>,
     pub truncated: bool,
     pub partial: bool,
     pub warnings: Vec<String>,

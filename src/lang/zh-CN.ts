@@ -11,7 +11,6 @@ export default {
       failed: "发现未能完成，请展开“更多选项”查看来源状态后重试。",
       restored: "已恢复 {hosts} 台主机、{ports} 个端口，其中 {mapped} 个已映射",
       checking: "正在检查变化",
-      maybeSame: "可能是同一代理「{name}」· {target}（地址已变化）",
       updatedAt: "上次更新：{time}",
       justNow: "刚刚",
       minutesAgo: "{count} 分钟前",
@@ -20,7 +19,6 @@ export default {
       onlyIpv4: "只看 IPv4",
       onlyIpv6: "只看 IPv6",
       osUnknown: "系统未知",
-      maybeName: "可能是 {name}",
       moreProxies: "共 {count} 个代理",
       unnamedHost: "设备未提供名称",
       mappedOf: "已映射 {mapped}/{total}",
@@ -33,50 +31,14 @@ export default {
       mappedNote:
         "“已映射”表示这台主机的这个端口已经有一条代理配置指向它，重复创建会产生冲突。",
       osNote: "系统信息来自设备自身应答，仅供参考。",
-      identity: "设备身份",
-      vendor: "厂商",
-      category: "类型",
-      mac: "MAC 地址",
-      insufficient: "依据不足",
-      whyNote:
-        "厂商与类型来自设备自身应答、MAC 前缀和开放端口，每条结论都在上面对应列出依据。",
       deepScan: "深度扫描全部端口",
       deepScanHint: "只扫这一台，65,535 个端口，可能持续数十秒；随时可以停止。",
       deepScanning: "正在深度扫描 {address}",
-      categoryName: {
-        router: "路由器",
-        nas: "NAS / 存储",
-        printer: "打印机",
-        media: "影音设备",
-        computer: "电脑",
-        iot: "智能家居",
-        network: "网络设备"
-      },
       more: "更多选项",
       extraNetworks: "额外网段",
       extraNetworksPlaceholder: "例如 192.168.200.0/24 或 192.168.200.*",
       extraNetworksHint:
-        "仅支持私有 IPv4 网段，最多 4 个。修改后会通过当前网卡自动重新探测；扫描时间可能更长。",
-      confidence: {
-        high: "较可靠",
-        medium: "推测",
-        low: "低可信"
-      },
-      evidence: {
-        ssh: "SSH 标识",
-        http: "HTTP 应答",
-        smb: "SMB 协商",
-        ssdp: "设备公告",
-        ports: "端口组合",
-        oui: "MAC 厂商前缀",
-        mac: "MAC 地址",
-        announcedVendor: "名称中的厂商",
-        mdns: "mDNS 服务类型",
-        port: "端口线索",
-        httpTitle: "网页标题",
-        tls: "证书信息",
-        other: "其他线索"
-      }
+        "仅支持私有 IPv4 网段，最多 4 个。修改后会通过当前网卡自动重新探测；扫描时间可能更长。"
     },
     restart: "重新发现",
     stop: "停止",
@@ -102,9 +64,10 @@ export default {
       "请检查网络连接。防火墙、多播过滤和无线客户端隔离可能限制发现范围。",
     clearFilters: "清除筛选",
     failed: "发现未能完成，请检查各来源状态后重试。",
-    networkChanged: "网络已变化，旧结果已失效，正在重新加载可用网卡。",
-    partial: "结果不完整：部分来源或检查不可用。",
-    truncated: "已达到结果数量或扫描预算上限，当前结果未覆盖所有设备与服务。",
+    networkChanged: "网络已变化，正在重新加载可用网卡。",
+    partial: "部分检查未完成，可能少发现了几台设备；已列出的结果可正常使用。",
+    truncated: "结果数量已达上限，部分设备或服务未列出。",
+    viewDetails: "查看来源",
     device: "设备 / 地址",
     service: "服务",
     services: "服务数",
@@ -118,7 +81,6 @@ export default {
     unnamedService: "未命名服务",
     noServices: "没有匹配的服务，仅有设备记录时无法创建代理。",
     neighborHint: "邻居记录，当前可达性未知",
-    portHint: "可能是 {protocol}（端口提示）",
     announced: "已公告服务",
     createProxy: "创建代理",
     createInstance: "创建实例",
@@ -181,7 +143,8 @@ export default {
     },
     reasons: {
       busy: "另一个发现任务正在释放资源，请稍后重试。",
-      networkChanged: "网络连续变化，请检查连接后重新发现。",
+      networkChanged:
+        "网络连续变化，自动重载已停止。请检查网络连接后重新发现。",
       unavailable: "发现暂不可用，请检查网络及权限后重试。",
       invalidArguments: "发现范围已失效，请重新发现以加载可用网卡。",
       invalidNetworks:

@@ -350,6 +350,7 @@ async fn handle_ipc_send(
             match state
                 .discovery
                 .start_deep(
+                    app.clone(),
                     request_id,
                     scope_id,
                     network_version,

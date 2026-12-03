@@ -16,8 +16,10 @@ use crate::models::{ApiResponse, DiscoverySnapshot, DiscoverySource};
 use interfaces::Scope;
 use merge::Observation;
 use std::{
+    collections::HashMap,
+    net::IpAddr,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc,
     },
     time::Duration,
@@ -94,12 +96,22 @@ struct ScanTask {
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Port tier for this scan; the default quick scan uses Top-100.
     tier: ports::Tier,
-    /// Deep scan target: when set, only this host is probed.
-    target: Option<std::net::IpAddr>,
 }
+
+/// One in-flight single-host deep scan. It lives beside the network scan and
+/// mutates only its target's services in the shared snapshot.
+struct DeepHandle {
+    /// Identifies this run so a stale worker cannot remove a newer scan for the
+    /// same address from the map.
+    id: u64,
+    cancel: watch::Sender<bool>,
+}
+static DEEP_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Default)]
 pub struct DiscoveryManager {
     task: Mutex<Option<Arc<ScanTask>>>,
+    deep: Mutex<HashMap<IpAddr, DeepHandle>>,
 }
 impl DiscoveryManager {
     pub fn new() -> Self {
@@ -114,8 +126,8 @@ impl DiscoveryManager {
         }
         interfaces::public(&scopes, &version)
     }
-    /// Network scan: the whole scope, quick tier unless the caller asks for a
-    /// heavier one. `target` is only used by the single-host deep scan.
+    /// Network scan: the whole scope, quick tier. Deep scans are separate
+    /// tasks and never replace this snapshot.
     pub async fn start(
         &self,
         request_id: &str,
@@ -128,35 +140,78 @@ impl DiscoveryManager {
             scope_id_value,
             version,
             ports::Tier::Top100,
-            None,
             extra_networks,
         )
         .await
     }
 
-    /// Single-host deep scan. Only reachable from a device card, and only for
-    /// an address that belongs to the selected scope: the UI cannot ask for an
-    /// arbitrary target.
+    /// Single-host deep scan. It attaches to the current snapshot instead of
+    /// starting a new round, so every other device stays on screen and several
+    /// hosts can be scanned at once. Only reachable from a device card, and
+    /// only for an address that belongs to the selected scope.
     pub async fn start_deep(
-        &self,
+        self: &Arc<Self>,
+        app: AppHandle,
         request_id: &str,
         scope_id_value: &str,
         version: &str,
-        target: std::net::IpAddr,
+        target: IpAddr,
         extra_networks: &[String],
     ) -> Result<DiscoverySnapshot, &'static str> {
-        if !matches!(target, std::net::IpAddr::V4(_)) {
+        if !valid_request_id(request_id) || !matches!(target, IpAddr::V4(_)) {
             return Err("invalidArguments");
         }
-        self.start_with(
-            request_id,
-            scope_id_value,
-            version,
-            ports::Tier::All,
-            Some(target),
-            extra_networks,
-        )
-        .await
+        let extra_networks =
+            interfaces::parse_extra_networks(extra_networks).map_err(|_| "invalidNetworks")?;
+        if version != self.scopes().network_version {
+            return Err("networkChanged");
+        }
+        let task = self.task.lock().await.clone().ok_or("notFound")?;
+        if task.scope.public.scope_id != scope_id_value {
+            return Err("networkChanged");
+        }
+        {
+            let snapshot = task.snapshot.lock().await;
+            if matches!(snapshot.status.as_str(), "pending" | "running") {
+                return Err("busy");
+            }
+        }
+        let mut scope = task.scope.clone();
+        scope.extra_networks = extra_networks;
+        if !scope.allows(target) {
+            return Err("invalidArguments");
+        }
+        let id = DEEP_ID.fetch_add(1, Ordering::Relaxed);
+        let (cancel, cancel_rx) = watch::channel(false);
+        {
+            let mut deep = self.deep.lock().await;
+            if deep.contains_key(&target) {
+                return Err("busy");
+            }
+            deep.insert(
+                target,
+                DeepHandle {
+                    id,
+                    cancel: cancel.clone(),
+                },
+            );
+        }
+        let snapshot = {
+            let mut snapshot = task.snapshot.lock().await;
+            let address = target.to_string();
+            if !snapshot.deep_scans.iter().any(|item| item == &address) {
+                snapshot.deep_scans.push(address);
+            }
+            touch(&mut snapshot);
+            snapshot.clone()
+        };
+        self.emit(&app, &snapshot);
+        let manager = Arc::downgrade(self);
+        let worker_app = app.clone();
+        tokio::spawn(async move {
+            run_deep(manager, worker_app, task, scope, target, id, cancel_rx).await;
+        });
+        Ok(snapshot)
     }
 
     async fn start_with(
@@ -165,7 +220,6 @@ impl DiscoveryManager {
         scope_id_value: &str,
         version: &str,
         tier: ports::Tier,
-        target: Option<std::net::IpAddr>,
         extra_networks: &[String],
     ) -> Result<DiscoverySnapshot, &'static str> {
         if !valid_request_id(request_id) {
@@ -194,11 +248,9 @@ impl DiscoveryManager {
         scope.public.network_version = version.into();
         scope.extra_networks = extra_networks;
         let scope = scope.clone();
-        if let Some(target) = target {
-            if !scope.allows(target) {
-                return Err("invalidArguments");
-            }
-        }
+        // Deep scans belong to the previous snapshot; stop them before the
+        // network scan replaces it.
+        self.stop_deep_all().await;
         let mut slot = self.task.lock().await;
         if slot.as_ref().is_some_and(|task| {
             !task.activated.load(Ordering::SeqCst) && task.created.elapsed() >= ACTIVATION_WINDOW
@@ -225,24 +277,6 @@ impl DiscoveryManager {
             return Err("busy");
         }
         let mut snapshot = new_snapshot(request_id, &scope);
-        // A deep scan starts from a host card that came out of an earlier
-        // round, so the card is carried over instead of vanishing when this
-        // round's passive sources stay quiet about the host.
-        if let Some(target) = target {
-            merge::observe(
-                &mut snapshot,
-                &scope,
-                merge::Observation {
-                    address: target,
-                    name: String::new(),
-                    source: "active",
-                    ttl: None,
-                    service: None,
-                    os_hint: None,
-                    mac: None,
-                },
-            );
-        }
         let scan_id = Uuid::new_v4().to_string();
         snapshot.scan_id = scan_id;
         let (cancel, _) = watch::channel(false);
@@ -257,7 +291,6 @@ impl DiscoveryManager {
             created: tokio::time::Instant::now(),
             worker: Mutex::new(None),
             tier,
-            target,
         }));
         Ok(snapshot)
     }
@@ -325,11 +358,23 @@ impl DiscoveryManager {
         }
         Ok(snapshot.clone())
     }
+    /// Signals every in-flight deep scan to stop. Their workers remove
+    /// themselves from the map and clear their loading flag on the way out.
+    async fn stop_deep_all(&self) {
+        let handles: Vec<DeepHandle> = {
+            let mut deep = self.deep.lock().await;
+            deep.drain().map(|(_, handle)| handle).collect()
+        };
+        for handle in handles {
+            handle.cancel.send_replace(true);
+        }
+    }
     pub async fn stop(
         self: &Arc<Self>,
         app: AppHandle,
         scan_id: &str,
     ) -> Result<DiscoverySnapshot, &'static str> {
+        self.stop_deep_all().await;
         let task = self.find(scan_id).await?;
         let status = task.snapshot.lock().await.status.clone();
         if status == "pending" {
@@ -373,6 +418,7 @@ impl DiscoveryManager {
         let _ = app.emit("discovery:updated", ApiResponse::success(snapshot.clone()));
     }
     pub async fn shutdown(&self) {
+        self.stop_deep_all().await;
         if let Some(task) = self.task.lock().await.clone() {
             task.terminal.store(STOP_USER, Ordering::SeqCst);
             task.cancel.send_replace(true);
@@ -420,6 +466,7 @@ fn new_snapshot(request_id: &str, scope: &Scope) -> DiscoverySnapshot {
             })
             .collect(),
         budget: probe::initial_budget(),
+        deep_scans: vec![],
         truncated: false,
         partial: false,
         warnings: vec![],
@@ -436,13 +483,7 @@ async fn monitor_network(task: Arc<ScanTask>) {
 async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, task: Arc<ScanTask>) {
     let mut options = probe::Options::from_env();
     options.tier = task.tier;
-    options.target = task.target;
-    if task.target.is_some() {
-        options.tier = ports::Tier::All;
-    }
-    options.budget = if options.tier == ports::Tier::All {
-        DEEP_PROBE_BUDGET
-    } else if task.scope.extra_networks.is_empty() {
+    options.budget = if task.scope.extra_networks.is_empty() {
         PROBE_BUDGET
     } else {
         EXTRA_PROBE_BUDGET
@@ -478,14 +519,9 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
         source_cancel.clone(),
     ));
     // Active /24 discovery runs beside the passive collectors so its result is
-    // in the snapshot before the port scan plans its work. A single-host deep
-    // scan knows its target already, so the /24 pass would only waste time.
-    let expected_sources = if task.target.is_some() {
-        3
-    } else {
-        workers.spawn(sweep::sweep(task.scope.clone(), tx.clone(), source_cancel));
-        4
-    };
+    // in the snapshot before the port scan plans its work.
+    workers.spawn(sweep::sweep(task.scope.clone(), tx.clone(), source_cancel));
+    let expected_sources = 4;
     drop(tx);
     let collect_deadline = (tokio::time::Instant::now() + COLLECT_WINDOW).min(deadline);
     let mut completed = 0;
@@ -602,6 +638,66 @@ async fn run_scan(manager: std::sync::Weak<DiscoveryManager>, app: AppHandle, ta
     merge::bound(&mut snapshot);
     if let Some(manager) = manager.upgrade() {
         manager.emit(&app, &snapshot);
+    }
+}
+
+/// Runs one host's full-port scan against the existing snapshot. Only that
+/// host's services change; progress events carry the whole snapshot so the
+/// frontend can merge them without clearing the table.
+async fn run_deep(
+    manager: std::sync::Weak<DiscoveryManager>,
+    app: AppHandle,
+    task: Arc<ScanTask>,
+    scope: Scope,
+    target: IpAddr,
+    id: u64,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let mut options = probe::Options::from_env();
+    options.tier = ports::Tier::All;
+    options.target = Some(target);
+    options.budget = DEEP_PROBE_BUDGET;
+    // The per-device scan must not move the whole-round budget/partial state.
+    options.track_budget = false;
+    let future = probe::run(scope, &task.snapshot, cancel.clone(), options);
+    tokio::pin!(future);
+    let mut progress =
+        tokio::time::interval_at(tokio::time::Instant::now() + EVENT_PERIOD, EVENT_PERIOD);
+    progress.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.changed() => break,
+            _ = &mut future => break,
+            _ = progress.tick() => {
+                let mut snapshot = task.snapshot.lock().await;
+                touch(&mut snapshot);
+                if let Some(manager) = manager.upgrade() {
+                    manager.emit(&app, &snapshot);
+                }
+            }
+        }
+    }
+    let mut snapshot = task.snapshot.lock().await;
+    if let Some(device) = snapshot.devices.iter_mut().find(|device| {
+        device
+            .addresses
+            .iter()
+            .any(|item| item.address.parse::<IpAddr>().ok() == Some(target))
+    }) {
+        os::finalize(device);
+    }
+    let address = target.to_string();
+    snapshot.deep_scans.retain(|item| item != &address);
+    touch(&mut snapshot);
+    let result = snapshot.clone();
+    drop(snapshot);
+    if let Some(manager) = manager.upgrade() {
+        manager.emit(&app, &result);
+        let mut deep = manager.deep.lock().await;
+        if deep.get(&target).is_some_and(|handle| handle.id == id) {
+            deep.remove(&target);
+        }
     }
 }
 async fn set_source(task: &ScanTask, report: &SourceReport) {

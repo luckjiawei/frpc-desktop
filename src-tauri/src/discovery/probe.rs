@@ -44,6 +44,9 @@ pub struct Options {
     /// Single-host deep scan: only this address is planned, with every port.
     /// `None` means a whole-scope scan.
     pub target: Option<IpAddr>,
+    /// Deep scans update the per-device port list only; they must not move the
+    /// whole-scan budget counters or mark the snapshot partial.
+    pub track_budget: bool,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             rate: DEFAULT_RATE,
             budget: Duration::from_secs(8),
             target: None,
+            track_budget: true,
         }
     }
 }
@@ -210,6 +214,7 @@ fn plan(
     snapshot: &mut DiscoverySnapshot,
     tier: Tier,
     target: Option<IpAddr>,
+    track_budget: bool,
 ) -> (Vec<(IpAddr, u16)>, HashSet<(IpAddr, u16)>) {
     let mut candidates: Vec<IpAddr> = snapshot
         .devices
@@ -226,10 +231,14 @@ fn plan(
             candidates.push(only);
         }
     }
-    snapshot.budget.candidate_addresses = candidates.len();
+    if track_budget {
+        snapshot.budget.candidate_addresses = candidates.len();
+    }
     if candidates.len() > MAX_ADDRESSES {
         candidates.truncate(MAX_ADDRESSES);
-        super::merge::truncated(snapshot, "candidateLimit");
+        if track_budget {
+            super::merge::truncated(snapshot, "candidateLimit");
+        }
     }
 
     let mut unique = HashSet::new();
@@ -296,14 +305,22 @@ pub async fn run(
 ) {
     let (tasks, announced) = {
         let mut snapshot = snapshot.lock().await;
-        let planned = plan(&mut snapshot, options.tier, options.target);
-        snapshot.budget.probes_planned = planned.0.len();
+        let planned = plan(
+            &mut snapshot,
+            options.tier,
+            options.target,
+            options.track_budget,
+        );
+        if options.track_budget {
+            snapshot.budget.probes_planned = planned.0.len();
+        }
         planned
     };
     if tasks.is_empty() {
         return;
     }
     let total = tasks.len();
+    let track_budget = options.track_budget;
     let deadline = Instant::now() + options.budget;
     let mut watcher = cancel.clone();
     let reason = if *watcher.borrow() {
@@ -319,11 +336,13 @@ pub async fn run(
         }
     };
     let mut snapshot = snapshot.lock().await;
-    if let Some(reason) = reason {
-        super::merge::warn(&mut snapshot, reason);
-    }
-    if snapshot.budget.probes_completed < total {
-        snapshot.partial = true;
+    if track_budget {
+        if let Some(reason) = reason {
+            super::merge::warn(&mut snapshot, reason);
+        }
+        if snapshot.budget.probes_completed < total {
+            snapshot.partial = true;
+        }
     }
 }
 
@@ -346,7 +365,9 @@ async fn run_tasks(
             };
             let mut guard = snapshot.lock().await;
             record(&mut guard, ip, port, result, signals, &announced, &scope);
-            guard.budget.probes_completed += 1;
+            if options.track_budget {
+                guard.budget.probes_completed += 1;
+            }
         }
         if !limiter.acquire(&mut cancel).await {
             return;
@@ -360,13 +381,17 @@ async fn run_tasks(
                 connect(&scope_ref, ip, port, timeout, banner_timeout, probe_cancel).await;
             (ip, port, outcome.0, outcome.1)
         });
-        snapshot.lock().await.budget.probes_started += 1;
+        if options.track_budget {
+            snapshot.lock().await.budget.probes_started += 1;
+        }
     }
 
     while let Some((ip, port, result, signals)) = futures.next().await {
         let mut guard = snapshot.lock().await;
         record(&mut guard, ip, port, result, signals, &announced, &scope);
-        guard.budget.probes_completed += 1;
+        if options.track_budget {
+            guard.budget.probes_completed += 1;
+        }
     }
 }
 
@@ -725,7 +750,7 @@ mod tests {
                 },
             );
         }
-        let (tasks, _) = plan(&mut snapshot, Tier::Fast, None);
+        let (tasks, _) = plan(&mut snapshot, Tier::Fast, None, true);
         assert_eq!(tasks.len(), 2 * super::super::ports::FAST.len());
         assert_eq!(snapshot.budget.candidate_addresses, 2);
         // IPv6 link-local hosts of the test scope are never planned twice.
@@ -755,7 +780,7 @@ mod tests {
             );
         }
         let only: IpAddr = "192.168.4.4".parse().unwrap();
-        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(only));
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(only), true);
         assert_eq!(snapshot.budget.candidate_addresses, 1);
         assert_eq!(tasks.len(), 65535);
         assert!(tasks.iter().all(|(address, _)| *address == only));
@@ -763,7 +788,7 @@ mod tests {
         // The target may only be known from the card the user clicked, so it
         // is planned even when no source of this round observed it.
         let absent: IpAddr = "192.168.4.9".parse().unwrap();
-        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(absent));
+        let (tasks, _) = plan(&mut snapshot, Tier::All, Some(absent), true);
         assert_eq!(snapshot.budget.candidate_addresses, 1);
         assert_eq!(tasks.len(), 65535);
         assert!(tasks.iter().all(|(address, _)| *address == absent));

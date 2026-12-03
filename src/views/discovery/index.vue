@@ -53,7 +53,7 @@ const {
   error,
   networkChanged,
   now,
-  deepTarget,
+  deepRunning,
   restart,
   deepScan,
   selectScope,
@@ -140,10 +140,6 @@ const relative = (value: string | null | undefined) => {
 
 const lookup = (address: string, port: number) =>
   mappings.lookup(address, port);
-const similarProxy = (service: DiscoveredService) =>
-  lookup(service.targetAddress, service.port)
-    ? null
-    : mappings.similar(service.targetAddress, service.port);
 const proxyCount = (service: DiscoveredService) =>
   mappings.countAt(service.targetAddress, service.port);
 
@@ -160,9 +156,6 @@ const hostText = (device: DiscoveredDevice) =>
   [
     device.name,
     ...device.addresses.map(addressText),
-    device.vendor,
-    device.category,
-    device.mac,
     device.os?.name,
     device.os?.version
   ]
@@ -280,40 +273,14 @@ const statusTone = computed(() => {
 
 const osName = (device: DiscoveredDevice) =>
   osKnown(device) ? device.os!.name! : "";
-/** Low-confidence guesses are worded as guesses, never as a finding. */
+/** A system is either identified or unknown; no guesses are shown. */
 const osText = (device: DiscoveredDevice) => {
   const name = osName(device);
   if (!name) return t("discovery.lan.osUnknown");
-  const label =
-    device.os?.confidence === "low"
-      ? t("discovery.lan.maybeName", { name })
-      : name;
-  return [label, device.os?.version].filter(Boolean).join(" · ");
-};
-const confidenceText = (device: DiscoveredDevice) => {
-  const confidence = device.os?.confidence;
-  if (!confidence) return "";
-  return te(`discovery.lan.confidence.${confidence}`)
-    ? t(`discovery.lan.confidence.${confidence}`)
-    : "";
+  return [name, device.os?.version].filter(Boolean).join(" · ");
 };
 const osKnown = (device: DiscoveredDevice) =>
   !!device.os && device.os.family !== "unknown" && !!device.os.name;
-const evidenceLabel = (kind: string) =>
-  te(`discovery.lan.evidence.${kind}`)
-    ? t(`discovery.lan.evidence.${kind}`)
-    : t("discovery.lan.evidence.other");
-/** Vendor and category are hints, so each one is shown with its own wording. */
-const deviceEvidence = (device: DiscoveredDevice) => device.evidence || [];
-const categoryText = (device: DiscoveredDevice) => {
-  const value = device.category;
-  if (!value) return "";
-  return te(`discovery.lan.categoryName.${value}`)
-    ? t(`discovery.lan.categoryName.${value}`)
-    : value;
-};
-const identityKnown = (device: DiscoveredDevice) =>
-  !!device.vendor || !!device.category || osKnown(device);
 const primaryAddress = (device: DiscoveredDevice) =>
   (
     device.addresses.find(address => address.family === "ipv4") ||
@@ -321,8 +288,12 @@ const primaryAddress = (device: DiscoveredDevice) =>
   )?.address || "";
 const runDeepScan = (device: DiscoveredDevice) => {
   const address = primaryAddress(device);
-  if (address && !busy.value && !running.value) deepScan(address);
+  if (address && !busy.value && !running.value && !deepRunning(address))
+    deepScan(address);
 };
+/** Per-device loading state; several hosts may deep scan at once. */
+const deepScanning = (device: DiscoveredDevice) =>
+  deepRunning(primaryAddress(device));
 
 /** Announced mDNS services carry a long instance name; show just the type. */
 const serviceLabel = (service: DiscoveredService) =>
@@ -331,15 +302,8 @@ const serviceLabel = (service: DiscoveredService) =>
     : service.name || "";
 const serviceName = (service: DiscoveredService) =>
   serviceLabel(service) || t("discovery.unnamedService");
-const hintText = (service: DiscoveredService) => {
-  // The name already shows the service type for announcements, so only the
-  // transport protocol is left to add.
-  if (service.protocolEvidence === "announcement")
-    return service.transport.toUpperCase();
-  if (service.protocolHint)
-    return t("discovery.portHint", { protocol: service.protocolHint });
-  return service.transport.toUpperCase();
-};
+const hintText = (service: DiscoveredService) =>
+  service.transport.toUpperCase();
 
 const dialogVisible = ref(false);
 const selectedService = ref<DiscoveredService | null>(null);
@@ -487,6 +451,44 @@ const currentMapping = computed(() =>
         }}</time>
       </div>
 
+      <div
+        v-if="snapshot && (snapshot.partial || snapshot.truncated)"
+        class="lan-note"
+        role="note"
+      >
+        <svg class="lan-note-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7.5v5.5" />
+          <path d="M12 16.5h.01" />
+        </svg>
+        <span class="lan-note-text">
+          {{
+            t(snapshot.truncated ? "discovery.truncated" : "discovery.partial")
+          }}
+        </span>
+        <button type="button" class="lan-note-action" @click="advanced = true">
+          {{ t("discovery.viewDetails") }}
+        </button>
+      </div>
+
+      <div v-if="error === 'networkChanged'" class="lan-note" role="alert">
+        <svg class="lan-note-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 12a8 8 0 1 1-2.3-5.7" />
+          <path d="M20 4v5h-5" />
+        </svg>
+        <span class="lan-note-text">{{ displayReason(error) }}</span>
+        <button type="button" class="lan-note-action" @click="restart(true)">
+          {{ t("discovery.lan.refresh") }}
+        </button>
+      </div>
+      <div v-else-if="networkChanged" class="lan-note" role="status">
+        <svg class="lan-note-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 12a8 8 0 1 1-2.3-5.7" />
+          <path d="M20 4v5h-5" />
+        </svg>
+        <span class="lan-note-text">{{ t("discovery.networkChanged") }}</span>
+      </div>
+
       <div class="lan-toolbar">
         <el-input
           v-model="query"
@@ -618,29 +620,12 @@ const currentMapping = computed(() =>
       </div>
 
       <el-alert
-        v-if="error"
+        v-if="error && error !== 'networkChanged'"
         :title="displayReason(error)"
         type="error"
         show-icon
         :closable="false"
       />
-      <el-alert
-        v-if="networkChanged"
-        :title="t('discovery.networkChanged')"
-        type="warning"
-        show-icon
-        :closable="false"
-      />
-      <el-alert
-        v-if="snapshot?.partial || snapshot?.truncated"
-        :title="
-          t(snapshot.truncated ? 'discovery.truncated' : 'discovery.partial')
-        "
-        type="warning"
-        show-icon
-        :closable="false"
-      />
-
       <div v-if="!hosts.length" class="lan-empty">
         <p class="lan-empty-title">
           {{
@@ -696,17 +681,6 @@ const currentMapping = computed(() =>
                   :class="host.device.os?.confidence || 'unknown'"
                 >
                   {{ osText(host.device) }}
-                  <template
-                    v-if="osKnown(host.device) && confidenceText(host.device)"
-                  >
-                    · {{ confidenceText(host.device) }}
-                  </template>
-                </span>
-                <span v-if="host.device.vendor" class="lan-vendor">
-                  {{ host.device.vendor }}
-                </span>
-                <span v-if="host.device.category" class="lan-category">
-                  {{ categoryText(host.device) }}
                 </span>
                 <span v-if="host.mappedCount" class="lan-badge">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -738,38 +712,38 @@ const currentMapping = computed(() =>
           </button>
 
           <div v-show="isOpen(host.device)" class="lan-host-body">
-            <div class="lan-evidence">
-              <h3>{{ t("discovery.lan.identity") }}</h3>
-              <div v-if="host.device.vendor">
-                <span class="lan-k">{{ t("discovery.lan.vendor") }}</span>
-                <span>{{ host.device.vendor }}</span>
-              </div>
-              <div v-if="host.device.category">
-                <span class="lan-k">{{ t("discovery.lan.category") }}</span>
-                <span>{{ categoryText(host.device) }}</span>
-              </div>
-              <div v-if="host.device.mac">
-                <span class="lan-k">{{ t("discovery.lan.mac") }}</span>
-                <span
-                  ><code>{{ host.device.mac }}</code></span
-                >
-              </div>
-              <div
-                v-for="item in deviceEvidence(host.device)"
-                :key="item.kind + item.value"
+            <div class="lan-deep">
+              <button
+                class="lan-create"
+                :disabled="
+                  busy ||
+                  running ||
+                  !primaryAddress(host.device) ||
+                  deepScanning(host.device)
+                "
+                @click="runDeepScan(host.device)"
               >
-                <span class="lan-k">{{ evidenceLabel(item.kind) }}</span>
                 <span
-                  ><code>{{ item.value }}</code></span
-                >
-              </div>
-              <p class="lan-why">
-                {{
-                  identityKnown(host.device)
-                    ? t("discovery.lan.whyNote")
-                    : t("discovery.lan.insufficient")
-                }}
-              </p>
+                  v-if="deepScanning(host.device)"
+                  class="lan-spin"
+                  aria-hidden="true"
+                />
+                <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 6h16M4 12h10M4 18h6" />
+                </svg>
+                <span>
+                  {{
+                    deepScanning(host.device)
+                      ? t("discovery.lan.deepScanning", {
+                          address: primaryAddress(host.device)
+                        })
+                      : t("discovery.lan.deepScan")
+                  }}
+                </span>
+              </button>
+              <span class="lan-hint">
+                {{ t("discovery.lan.deepScanHint") }}
+              </span>
             </div>
 
             <div
@@ -822,20 +796,6 @@ const currentMapping = computed(() =>
                     </template>
                   </span>
                 </div>
-                <div v-else-if="similarProxy(service)" class="lan-similar">
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M12 8h.01M11 12h1v4h1" />
-                  </svg>
-                  <span>
-                    {{
-                      t("discovery.lan.maybeSame", {
-                        name: similarProxy(service)!.proxyName,
-                        target: `${similarProxy(service)!.localIP}:${similarProxy(service)!.localPort}`
-                      })
-                    }}
-                  </span>
-                </div>
                 <div v-else class="lan-service-hint">
                   {{
                     t(`discovery.verificationStatus.${service.verification}`)
@@ -884,28 +844,6 @@ const currentMapping = computed(() =>
             <p v-if="!host.services.length" class="lan-hint">
               {{ t("discovery.noServices") }}
             </p>
-
-            <div class="lan-deep">
-              <button
-                class="lan-create"
-                :disabled="busy || running || !primaryAddress(host.device)"
-                @click="runDeepScan(host.device)"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 6h16M4 12h10M4 18h6" />
-                </svg>
-                <span>{{ t("discovery.lan.deepScan") }}</span>
-              </button>
-              <span class="lan-hint">
-                {{
-                  deepTarget === primaryAddress(host.device) && running
-                    ? t("discovery.lan.deepScanning", {
-                        address: deepTarget
-                      })
-                    : t("discovery.lan.deepScanHint")
-                }}
-              </span>
-            </div>
           </div>
         </article>
       </div>
@@ -1023,6 +961,44 @@ const currentMapping = computed(() =>
   time {
     margin-left: auto;
     font-size: 11px;
+  }
+}
+.lan-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: -6px 0 14px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--el-color-warning-light-9);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.lan-note-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  fill: none;
+  stroke: var(--el-color-warning);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.lan-note-text {
+  flex: 1 1 auto;
+}
+.lan-note-action {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--el-color-warning-dark-2);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  &:hover {
+    text-decoration: underline;
   }
 }
 .lan-create {
@@ -1187,31 +1163,28 @@ const currentMapping = computed(() =>
     border-color: var(--el-color-warning-light-5);
   }
 }
-.lan-vendor,
-.lan-category {
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid var(--el-color-primary-light-7);
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-  white-space: nowrap;
-}
-.lan-category {
-  border-color: var(--el-border-color);
-  color: var(--el-text-color-regular);
-  background: var(--el-fill-color-lighter);
-}
 .lan-deep {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.lan-spin {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--el-border-color);
+  border-top-color: var(--el-color-primary);
+  animation: lan-spin 0.8s linear infinite;
+}
+@keyframes lan-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .lan-badge {
   display: inline-flex;
@@ -1261,46 +1234,6 @@ const currentMapping = computed(() =>
 .lan-host-body {
   padding: 0 16px 12px 62px;
 }
-.lan-evidence {
-  margin: 2px 0 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  background: var(--el-fill-color-lighter);
-  border-radius: 7px;
-  padding: 10px 12px;
-  font-size: 12px;
-  h3 {
-    margin: 0 0 7px;
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--el-text-color-secondary);
-  }
-  > div {
-    display: grid;
-    grid-template-columns: 78px minmax(0, 1fr);
-    gap: 8px;
-    padding: 3px 0;
-    color: var(--el-text-color-regular);
-  }
-  code {
-    font-family: var(--el-font-family-mono, monospace);
-    font-size: 11px;
-    background: var(--el-fill-color);
-    border-radius: 3px;
-    padding: 0 4px;
-    overflow-wrap: anywhere;
-  }
-}
-.lan-k {
-  color: var(--el-text-color-secondary);
-}
-.lan-why {
-  display: block;
-  margin: 6px 0 0;
-  padding-top: 6px;
-  border-top: 1px dashed var(--el-border-color);
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-}
 .lan-port {
   display: grid;
   grid-template-columns: 58px minmax(0, 1fr) auto;
@@ -1349,24 +1282,6 @@ const currentMapping = computed(() =>
   margin-top: 3px;
   font-size: 11px;
   color: var(--el-color-success);
-  svg {
-    width: 12px;
-    height: 12px;
-    flex: 0 0 auto;
-    margin-top: 2px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-  }
-}
-.lan-similar {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--el-color-warning-dark-2);
   svg {
     width: 12px;
     height: 12px;

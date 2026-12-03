@@ -14,8 +14,6 @@ export default {
       restored:
         "Restored {hosts} hosts and {ports} ports, {mapped} already mapped",
       checking: "checking for changes",
-      maybeSame:
-        "Possibly the same proxy “{name}” · {target} (address changed)",
       updatedAt: "Updated {time}",
       justNow: "just now",
       minutesAgo: "{count} min ago",
@@ -24,7 +22,6 @@ export default {
       onlyIpv4: "IPv4 only",
       onlyIpv6: "IPv6 only",
       osUnknown: "Unknown system",
-      maybeName: "Possibly {name}",
       moreProxies: "{count} proxies",
       unnamedHost: "No name reported",
       mappedOf: "{mapped}/{total} mapped",
@@ -38,51 +35,15 @@ export default {
         "“Mapped” means an existing proxy already targets this host and port; creating another one would conflict.",
       osNote:
         "System information comes from the device itself and is informational only.",
-      identity: "Device identity",
-      vendor: "Vendor",
-      category: "Type",
-      mac: "MAC address",
-      insufficient: "Not enough evidence",
-      whyNote:
-        "Vendor and type come from the device's own answers, its MAC prefix and open ports; each conclusion lists the evidence above.",
       deepScan: "Deep scan all ports",
       deepScanHint:
         "This host only, 65,535 ports, may take tens of seconds; you can stop it at any time.",
       deepScanning: "Deep scanning {address}",
-      categoryName: {
-        router: "Router",
-        nas: "NAS / storage",
-        printer: "Printer",
-        media: "Media device",
-        computer: "Computer",
-        iot: "Smart home",
-        network: "Network device"
-      },
       more: "More options",
       extraNetworks: "Extra networks",
       extraNetworksPlaceholder: "e.g. 192.168.200.0/24 or 192.168.200.*",
       extraNetworksHint:
-        "Private IPv4 only, up to 4 ranges. Edited ranges are re-probed through the selected interface automatically. Scans may take longer.",
-      confidence: {
-        high: "Reliable",
-        medium: "Likely",
-        low: "Low confidence"
-      },
-      evidence: {
-        ssh: "SSH banner",
-        http: "HTTP response",
-        smb: "SMB negotiate",
-        ssdp: "Announcement",
-        ports: "Port combination",
-        oui: "MAC vendor prefix",
-        mac: "MAC address",
-        announcedVendor: "Vendor in name",
-        mdns: "mDNS service type",
-        port: "Port clue",
-        httpTitle: "Page title",
-        tls: "Certificate",
-        other: "Other clue"
-      }
+        "Private IPv4 only, up to 4 ranges. Edited ranges are re-probed through the selected interface automatically. Scans may take longer."
     },
     restart: "Discover again",
     stop: "Stop",
@@ -110,11 +71,12 @@ export default {
     clearFilters: "Clear filters",
     failed:
       "Discovery could not complete. Check the source outcomes and try again.",
-    networkChanged:
-      "The network changed. Previous results are stale; discovery reloads the available interfaces.",
-    partial: "Partial results: some sources or checks were unavailable.",
+    networkChanged: "The network changed. Reloading the available interfaces.",
+    partial:
+      "Some checks didn't finish, so a few devices may be missing. Everything listed is still usable.",
     truncated:
-      "Result or scan limits were reached. These results do not cover all devices or services.",
+      "The result limit was reached, so some devices or services aren't listed.",
+    viewDetails: "View sources",
     device: "Device / address",
     service: "Service",
     services: "Services",
@@ -129,7 +91,6 @@ export default {
     noServices:
       "No matching services. A device record alone cannot create a proxy.",
     neighborHint: "Neighbor record; current reachability unknown",
-    portHint: "Possibly {protocol} (port hint)",
     announced: "Announced service",
     createProxy: "Create proxy",
     createInstance: "Create an instance",
@@ -198,7 +159,7 @@ export default {
     reasons: {
       busy: "Another discovery task is still releasing resources. Try again shortly.",
       networkChanged:
-        "The network changed repeatedly. Check your connection and discover again.",
+        "The network kept changing, so automatic reload stopped. Check your connection and discover again.",
       unavailable:
         "Discovery is unavailable. Check your network and permissions, then try again.",
       invalidArguments:

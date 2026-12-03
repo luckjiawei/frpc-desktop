@@ -22,8 +22,6 @@ export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
   const scopeId = ref("");
   const snapshot = ref<DiscoverySnapshot | null>(null);
   const busy = ref(false);
-  /** Address of the running single-host deep scan, empty for a network scan. */
-  const deepTarget = ref("");
   const stale = ref(true);
   const error = ref("");
   const networkChanged = ref(false);
@@ -126,21 +124,16 @@ export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
       });
   }
 
-  async function start(token: number, target = "") {
+  async function start(token: number) {
     if (disposed || token !== generation || !scopeId.value) return;
     await ready;
     if (disposed || token !== generation || cancelRequested) return;
-    deepTarget.value = target;
-    const value = await call<DiscoverySnapshot>(
-      target ? ipcRouters.DISCOVERY.startDeep : ipcRouters.DISCOVERY.start,
-      {
-        requestId: requestId(),
-        scopeId: scopeId.value,
-        networkVersion,
-        extraNetworks: options.extraNetworks?.() ?? [],
-        ...(target ? { target } : {})
-      }
-    );
+    const value = await call<DiscoverySnapshot>(ipcRouters.DISCOVERY.start, {
+      requestId: requestId(),
+      scopeId: scopeId.value,
+      networkVersion,
+      extraNetworks: options.extraNetworks?.() ?? []
+    });
     active = {
       scanId: value.scanId,
       scopeId: value.scopeId,
@@ -211,7 +204,7 @@ export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
       value.defaultScopeId ||
       "";
     await restore(token);
-    await start(token, deepTarget.value);
+    await start(token);
   }
 
   function reloadNetwork() {
@@ -231,30 +224,70 @@ export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
     });
   }
 
-  function restart(reload = false, target = "") {
+  function restart(reload = false) {
     stale.value = true;
     networkChanged.value = false;
     networkReloads = 0;
-    deepTarget.value = target;
     enqueue(async token => {
       await stopActive(token);
       if (disposed || token !== generation) return;
       if (reload || scopes.value.length === 0) await loadScopes(token);
-      else await start(token, target);
+      else await start(token);
     });
   }
 
   function selectScope(value: string) {
     scopeId.value = value;
     snapshot.value = null;
-    deepTarget.value = "";
     restart();
   }
 
-  /** Scans every port of a single host; the user asks for this explicitly. */
-  function deepScan(target: string) {
-    if (busy.value || !target) return;
-    restart(false, target);
+  /** Whether this address has a deep scan in flight. */
+  function deepRunning(address: string) {
+    return (
+      !!address && !!snapshot.value?.deepScans?.some(item => item === address)
+    );
+  }
+
+  /**
+   * Scans every port of one host without replacing the current round, so the
+   * rest of the table stays on screen. Several hosts may run at once.
+   */
+  async function deepScan(target: string) {
+    if (
+      disposed ||
+      !target ||
+      busy.value ||
+      running.value ||
+      deepRunning(target)
+    )
+      return;
+    if (!snapshot.value) return;
+    error.value = "";
+    try {
+      const value = await call<DiscoverySnapshot>(
+        ipcRouters.DISCOVERY.startDeep,
+        {
+          requestId: requestId(),
+          scopeId: scopeId.value,
+          networkVersion,
+          extraNetworks: options.extraNetworks?.() ?? [],
+          target
+        }
+      );
+      // A deep scan can also start after the round was stopped; attach to the
+      // returned scan id so its progress events are accepted.
+      if (!active) {
+        active = {
+          scanId: value.scanId,
+          scopeId: value.scopeId,
+          networkVersion: value.networkVersion
+        };
+      }
+      apply(value, generation);
+    } catch (cause) {
+      error.value = reasonOf(cause);
+    }
   }
 
   function stop() {
@@ -358,7 +391,7 @@ export function useDiscovery(options: { extraNetworks?: () => string[] } = {}) {
     networkChanged,
     elapsed,
     now,
-    deepTarget,
+    deepRunning,
     restart,
     deepScan,
     selectScope,

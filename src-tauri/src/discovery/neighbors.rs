@@ -123,7 +123,6 @@ async fn platform(
     if arp.is_err() && ndp.is_err() {
         return Err("commandUnavailable");
     }
-    let partial = arp.is_err() || ndp.is_err();
     let mut entries = Vec::new();
     if let Ok(output) = arp {
         entries.extend(parse_macos_arp(&output, &scope.interface_name));
@@ -131,7 +130,10 @@ async fn platform(
     if let Ok(output) = ndp {
         entries.extend(parse_macos_ndp(&output, &scope.interface_name));
     }
-    let limited = partial || entries.len() > 2048;
+    // One address family (usually IPv6 via `ndp`) can be unavailable on an
+    // otherwise healthy network. That is not a degraded result, so only an
+    // oversized table counts as limited.
+    let limited = entries.len() > 2048;
     entries.truncate(2048);
     Ok((entries, limited))
 }
