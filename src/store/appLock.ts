@@ -12,6 +12,8 @@ const ACTIVITY_EVENTS = [
 
 let activityBound = false;
 let lastActivityAt = Date.now();
+/** Last lock state confirmed to the backend; avoids duplicate IPC sends. */
+let reportedLocked: boolean | null = null;
 
 /**
  * App-lock state. The password itself never reaches this store: the renderer
@@ -47,6 +49,7 @@ export const useAppLockStore = defineStore("appLock", {
           } else if (firstStatus && this.lockOnStartup) {
             this.locked = true;
           }
+          this.reportLockState();
         },
         () => {
           // The lock cannot be verified without backend status, so do not
@@ -54,6 +57,7 @@ export const useAppLockStore = defineStore("appLock", {
           this.enabled = false;
           this.locked = false;
           this.ready = true;
+          this.reportLockState();
         }
       );
       onListener(listeners.appLock, () => this.lock());
@@ -86,14 +90,27 @@ export const useAppLockStore = defineStore("appLock", {
       }
       if (Date.now() - lastActivityAt >= this.autoLockMinutes * 60_000) {
         this.locked = true;
+        this.reportLockState();
       }
     },
     refresh() {
       send(ipcRouters.SYSTEM.getAppLockStatus);
     },
+    /**
+     * Mirror the lock state to the backend so tray actions cannot start or
+     * stop tunnels while the lock screen is showing.
+     */
+    reportLockState() {
+      if (reportedLocked === this.locked) {
+        return;
+      }
+      reportedLocked = this.locked;
+      send(ipcRouters.SYSTEM.setAppLockState, { locked: this.locked });
+    },
     lock() {
       if (this.enabled) {
         this.locked = true;
+        this.reportLockState();
       }
     },
     async unlock(password: string): Promise<boolean> {
@@ -105,6 +122,7 @@ export const useAppLockStore = defineStore("appLock", {
         if (response.bizCode === "A1000") {
           lastActivityAt = Date.now();
           this.locked = false;
+          this.reportLockState();
           return true;
         }
       } catch {

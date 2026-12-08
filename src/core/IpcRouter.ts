@@ -228,6 +228,10 @@ export const ipcRouters: IpcRouters = {
       path: "system/getAppLockStatus",
       controller: "systemController.getAppLockStatus"
     },
+    setAppLockState: {
+      path: "system/setAppLockState",
+      controller: "systemController.setAppLockState"
+    },
     setAppLockPassword: {
       path: "system/setAppLockPassword",
       controller: "systemController.setAppLockPassword"

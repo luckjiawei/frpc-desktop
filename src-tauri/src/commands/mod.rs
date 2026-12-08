@@ -20,6 +20,7 @@ use crate::system::{FrpcDetector, SystemService};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -32,6 +33,19 @@ pub struct AppState {
     pub config_dir: PathBuf,
     pub log_dir: PathBuf,
     pub app_log_path: PathBuf,
+    /// Mirrors the renderer's app-lock state so tray actions cannot control
+    /// tunnels while the lock screen is covering the UI.
+    pub locked: AtomicBool,
+}
+
+impl AppState {
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::Relaxed);
+    }
 }
 
 /// Per-tunnel files. The default tunnel keeps the 1.x/2.0 locations so
@@ -673,7 +687,12 @@ async fn handle_ipc_send(
                         let _ = app.autolaunch().disable();
                     }
                     crate::system::logger::set_level(&config.app_log_level);
-                    let _ = crate::refresh_tray_menu(app, &config.language, lock_enabled);
+                    let _ = crate::refresh_tray_menu(
+                        app,
+                        &config.language,
+                        lock_enabled,
+                        state.is_locked(),
+                    );
                     ApiResponse::success(serde_json::to_value(&config).unwrap_or(Value::Null))
                 }
                 Err(e) => ApiResponse::internal_error(e.to_string()),
@@ -700,7 +719,7 @@ async fn handle_ipc_send(
             let lock_enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
             match AppConfigRepository::save_language(&conn, &lang) {
                 Ok(()) => {
-                    let _ = crate::refresh_tray_menu(app, &lang, lock_enabled);
+                    let _ = crate::refresh_tray_menu(app, &lang, lock_enabled, state.is_locked());
                     ApiResponse::success_empty()
                 }
                 Err(e) => ApiResponse::internal_error(e.to_string()),
@@ -1257,6 +1276,21 @@ async fn handle_ipc_send(
                 .unwrap_or(Value::Null),
             )
         }
+        "system/setAppLockState" => {
+            let locked = args
+                .as_ref()
+                .and_then(|v| v.get("locked"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state.set_locked(locked);
+            let conn = state.db.conn();
+            let lock_enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
+            let language = AppConfigRepository::get_system_config(&conn)
+                .map(|config| config.language)
+                .unwrap_or_else(|_| "en-US".to_string());
+            let _ = crate::refresh_tray_menu(app, &language, lock_enabled, locked);
+            ApiResponse::success_empty()
+        }
         "system/setAppLockPassword" => {
             let new_password = args
                 .as_ref()
@@ -1297,7 +1331,7 @@ async fn handle_ipc_send(
                     return ApiResponse::internal_error(e.to_string());
                 }
             }
-            let _ = crate::refresh_tray_menu(app, &language, true);
+            let _ = crate::refresh_tray_menu(app, &language, true, state.is_locked());
             ApiResponse::success_empty()
         }
         "system/removeAppLockPassword" => {
@@ -1329,7 +1363,8 @@ async fn handle_ipc_send(
                     return ApiResponse::internal_error(e.to_string());
                 }
             }
-            let _ = crate::refresh_tray_menu(app, &language, false);
+            state.set_locked(false);
+            let _ = crate::refresh_tray_menu(app, &language, false, false);
             ApiResponse::success_empty()
         }
         "system/verifyAppLockPassword" => {

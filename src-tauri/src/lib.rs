@@ -39,16 +39,18 @@ fn tray_labels(
 }
 
 /// Rebuild the tray menu so its labels match `language`. The lock entry is
-/// only present once an app-lock password has been configured.
+/// only present once an app-lock password has been configured. While `locked`,
+/// the tunnel actions stay visible but disabled.
 pub fn refresh_tray_menu(
     app: &tauri::AppHandle,
     language: &str,
     lock_enabled: bool,
+    locked: bool,
 ) -> tauri::Result<()> {
     let (show, start_all, stop_all, lock, quit) = tray_labels(language);
     let show_i = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
-    let start_all_i = MenuItem::with_id(app, "startAll", start_all, true, None::<&str>)?;
-    let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, true, None::<&str>)?;
+    let start_all_i = MenuItem::with_id(app, "startAll", start_all, !locked, None::<&str>)?;
+    let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, !locked, None::<&str>)?;
     let lock_i = MenuItem::with_id(app, "lock", lock, true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
     let menu = if lock_enabled {
@@ -114,6 +116,7 @@ pub fn run() {
                 config_dir,
                 log_dir,
                 app_log_path,
+                locked: std::sync::atomic::AtomicBool::new(false),
             };
 
             app.manage(app_state);
@@ -134,20 +137,30 @@ pub fn run() {
             SystemService::start_usage_poller(app.handle().clone());
 
             // Build Tray: labels follow the language saved in the app config
-            let (language, lock_enabled) = {
+            let (language, lock_enabled, lock_on_startup) = {
                 let state = app.state::<AppState>();
                 let conn = state.db.conn();
-                let language = db::app_config_repo::AppConfigRepository::get_system_config(&conn)
-                    .map(|config| config.language)
+                let system = db::app_config_repo::AppConfigRepository::get_system_config(&conn);
+                let language = system
+                    .as_ref()
+                    .map(|config| config.language.clone())
                     .unwrap_or_else(|_| "en-US".to_string());
+                let lock_on_startup = system
+                    .as_ref()
+                    .map(|config| config.lock_on_startup)
+                    .unwrap_or(true);
                 let lock_enabled =
                     db::app_config_repo::AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
-                (language, lock_enabled)
+                (language, lock_enabled, lock_on_startup)
             };
+            // The renderer owns the lock screen, but starting locked here stops
+            // tray start/stop actions until it reports the real state.
+            let locked = lock_enabled && lock_on_startup;
+            app.state::<AppState>().set_locked(locked);
             let (show, start_all, stop_all, lock, quit) = tray_labels(&language);
             let show_i = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
-            let start_all_i = MenuItem::with_id(app, "startAll", start_all, true, None::<&str>)?;
-            let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, true, None::<&str>)?;
+            let start_all_i = MenuItem::with_id(app, "startAll", start_all, !locked, None::<&str>)?;
+            let stop_all_i = MenuItem::with_id(app, "stopAll", stop_all, !locked, None::<&str>)?;
             let lock_i = MenuItem::with_id(app, "lock", lock, true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
             let menu = if lock_enabled {
@@ -159,7 +172,7 @@ pub fn run() {
             let tray_builder = TrayIconBuilder::with_id("main")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
+                .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => {
                         #[cfg(target_os = "macos")]
                         {
@@ -173,6 +186,11 @@ pub fn run() {
                         }
                     }
                     "startAll" => {
+                        // The lock screen owns the UI; do not let the tray
+                        // change tunnel state behind it.
+                        if app.state::<AppState>().is_locked() {
+                            return;
+                        }
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = app_handle.state::<AppState>();
@@ -184,6 +202,9 @@ pub fn run() {
                         });
                     }
                     "stopAll" => {
+                        if app.state::<AppState>().is_locked() {
+                            return;
+                        }
                         let runtime = app.state::<AppState>().runtime.clone();
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -194,6 +215,8 @@ pub fn run() {
                         // The renderer owns the locked state; this only asks it
                         // to cover the UI. It is a no-op before the window has
                         // finished loading its listeners.
+                        app.state::<AppState>().set_locked(true);
+                        let _ = crate::refresh_tray_menu(app, &language, lock_enabled, true);
                         let _ = app.emit(
                             "app:lock",
                             crate::models::ApiResponse::<serde_json::Value>::success(
