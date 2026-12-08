@@ -74,6 +74,7 @@ pub fn parse_toml_config(
             tcp_mux: true,
             tcp_mux_keepalive_interval: 30,
             protocol: "tcp".to_string(),
+            wire_protocol: "v1".to_string(),
             heartbeat_interval: 30,
             heartbeat_timeout: 90,
             tls: TransportTlsConfig {
@@ -157,6 +158,10 @@ pub fn parse_toml_config(
         t.protocol = transport.string("protocol", "tcp")?;
         if !["tcp", "kcp", "quic", "websocket", "wss"].contains(&t.protocol.as_str()) {
             bail!("Invalid field at transport.protocol");
+        }
+        t.wire_protocol = transport.string("wireProtocol", "v1")?;
+        if !["v1", "v2"].contains(&t.wire_protocol.as_str()) {
+            bail!("Invalid field at transport.wireProtocol");
         }
         t.connect_server_local_ip = transport.string("connectServerLocalIP", "")?;
         t.proxy_url = transport.string("proxyURL", "")?;
@@ -645,6 +650,35 @@ mod tests {
     }
 
     #[test]
+    fn wire_protocol_defaults_to_v1_and_round_trips_v2() {
+        let (server, _) = parse_toml_config(
+            "serverAddr = 'example.test'\n[transport]\nprotocol = 'tcp'",
+            &current_server(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(server.transport.wire_protocol, "v1");
+
+        let (server, _) = parse_toml_config(
+            "serverAddr = 'example.test'\n[transport]\nwireProtocol = 'v2'",
+            &current_server(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(server.transport.wire_protocol, "v2");
+        let generated = ConfigGenerator::gen_toml_config(&server, &[], Path::new("/logs/frpc.log"));
+        assert!(generated.contains("wireProtocol = \"v2\"\n"));
+
+        // `v1` is frpc's default and older frpc builds reject unknown fields,
+        // so it stays out of the generated config.
+        let mut server_v1 = server.clone();
+        server_v1.transport.wire_protocol = "v1".to_string();
+        let generated =
+            ConfigGenerator::gen_toml_config(&server_v1, &[], Path::new("/logs/frpc.log"));
+        assert!(!generated.contains("wireProtocol"));
+    }
+
+    #[test]
     fn metadatas_survive_import_and_regeneration() {
         let input = r#"
 serverAddr = "example.test"
@@ -1061,6 +1095,7 @@ bindPort = 8080
             ("transport = false", "transport"),
             ("[transport]\ntcpMux = 1", "transport.tcpMux"),
             ("[transport]\nprotocol = 'invalid'", "transport.protocol"),
+            ("[transport]\nwireProtocol = 'v3'", "transport.wireProtocol"),
             ("[transport]\nheartbeatInterval = -1", "transport.heartbeatInterval"),
             ("[transport]\nheartbeatTimeout = 0", "transport.heartbeatTimeout"),
             ("[transport.tls]\nenable = 'true'", "transport.tls.enable"),

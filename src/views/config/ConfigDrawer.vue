@@ -81,6 +81,7 @@ const defaultFormData: ConfigEditorData = {
     tcpMux: true,
     tcpMuxKeepaliveInterval: 30,
     protocol: "tcp",
+    wireProtocol: "v1",
     connectServerLocalIP: "",
     proxyURL: "",
     tls: {
@@ -159,6 +160,27 @@ const oidcVersionWarning = computed(() => {
   const minor = Number(match[2]);
   if (major === 0 && minor < 52) {
     return t("config.form.authOidc.versionTooOld", { version });
+  }
+  return "";
+});
+// `transport.wireProtocol = "v2"` was introduced in frp v0.69.0. Both frpc
+// and frps must support it, and a v2 client cannot connect to an older frps.
+const wireProtocolVersionWarning = computed(() => {
+  if (formData.value.transport.wireProtocol !== "v2") return "";
+  if (frpcSource.value === "custom") {
+    return t("config.form.transportWireProtocol.versionUnknown");
+  }
+  const version = frpcDesktopStore.downloadedVersions.find(
+    item => item.githubReleaseId === formData.value.frpcVersion
+  )?.name;
+  const match = version?.match(/(\d+)\.(\d+)/);
+  if (!match) {
+    return t("config.form.transportWireProtocol.versionUnknown");
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major === 0 && minor < 69) {
+    return t("config.form.transportWireProtocol.versionTooOld", { version });
   }
   return "";
 });
@@ -345,6 +367,13 @@ const rules = reactive<FormRules>({
     {
       required: true,
       message: t("config.form.transportProtocol.requireMessage"),
+      trigger: "change"
+    }
+  ],
+  "transport.wireProtocol": [
+    {
+      required: true,
+      message: t("config.form.transportWireProtocol.requireMessage"),
       trigger: "change"
     }
   ],
@@ -678,6 +707,10 @@ onMounted(() => {
         };
         if (!formData.value.auth.oidc) {
           formData.value.auth.oidc = _.cloneDeep(defaultFormData.auth.oidc);
+        }
+        if (!formData.value.transport.wireProtocol) {
+          formData.value.transport.wireProtocol =
+            defaultFormData.transport.wireProtocol;
         }
         Object.keys(defaultFormData).forEach(key => {
           if (
@@ -1488,6 +1521,50 @@ onUnmounted(() => {
                       <el-option label="wss" value="wss" />
                     </el-select>
                   </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item
+                    :label="t('config.form.transportWireProtocol.label')"
+                    prop="transport.wireProtocol"
+                    label-width="180"
+                  >
+                    <template #label>
+                      <div class="flex items-center mr-1 h-full">
+                        <el-popover width="300" placement="top" trigger="hover">
+                          <template #default>
+                            <div
+                              v-html="
+                                t('config.form.transportWireProtocol.tips', {
+                                  frpParameter: t('config.popover.frpParameter')
+                                })
+                              "
+                            ></div>
+                          </template>
+                          <template #reference>
+                            <IconifyIconOffline
+                              class="text-base"
+                              color="var(--app-primary-text)"
+                              icon="info"
+                            />
+                          </template>
+                        </el-popover>
+                      </div>
+                      {{ t("config.form.transportWireProtocol.label") }}
+                    </template>
+                    <el-select v-model="formData.transport.wireProtocol">
+                      <el-option label="v1" value="v1" />
+                      <el-option label="v2" value="v2" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col v-if="wireProtocolVersionWarning" :span="24">
+                  <el-alert
+                    class="mb-2"
+                    type="warning"
+                    :closable="false"
+                    show-icon
+                    :title="wireProtocolVersionWarning"
+                  />
                 </el-col>
                 <el-col :span="12">
                   <el-form-item

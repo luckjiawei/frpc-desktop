@@ -562,6 +562,15 @@ export default {
         requireMessage: "請輸入傳輸協定",
         tips: "{frpParameter}：<span class='font-black text-primary'>transport.protocol</span> 與 frps 之間的通訊協定，預設為 tcp。"
       },
+      transportWireProtocol: {
+        label: "線路協定",
+        requireMessage: "請選擇線路協定",
+        versionTooOld:
+          '目前實例使用的 frpc {version} 低於 0.69.0，不支援 transport.wireProtocol = "v2"，請先升級 frpc。',
+        versionUnknown:
+          '無法確認目前 frpc 版本；transport.wireProtocol = "v2" 需要 frpc 0.69.0 及以上。',
+        tips: "{frpParameter}：<span class='font-black text-primary'>transport.wireProtocol</span> frpc 與 frps 之間的內部訊息協定，支援 v1 和 v2，預設為 v1。v2 需要 frpc 和 frps 均為 0.69.0 及以上；v2 用戶端無法連線舊版 frps。"
+      },
       transportDialServerTimeout: {
         label: "連線伺服器逾時",
         requireMessage: "請輸入連線伺服器逾時",

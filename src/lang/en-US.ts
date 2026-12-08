@@ -831,6 +831,15 @@ export default {
         requireMessage: "Please enter transport protocol",
         tips: "{frpParameter}:<span class='font-black text-[#5A3DAA]'>transport.protocol</span> The communication protocol between frps. The default is tcp."
       },
+      transportWireProtocol: {
+        label: "Wire Protocol",
+        requireMessage: "Please select wire protocol",
+        versionTooOld:
+          'This instance uses frpc {version}, older than 0.69.0. transport.wireProtocol = "v2" requires frpc 0.69.0 or newer; upgrade frpc first.',
+        versionUnknown:
+          'The frpc version cannot be confirmed. transport.wireProtocol = "v2" requires frpc 0.69.0 or newer.',
+        tips: "{frpParameter}:<span class='font-black text-[#5A3DAA]'>transport.wireProtocol</span> Internal message protocol between frpc and frps. Supports v1 and v2; the default is v1. v2 requires frpc and frps 0.69.0 or newer, and a v2 client cannot connect to an older frps."
+      },
       transportDialServerTimeout: {
         label: "Dial Server Timeout",
         requireMessage: "Please enter dial server timeout",

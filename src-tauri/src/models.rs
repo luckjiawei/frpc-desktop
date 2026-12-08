@@ -334,6 +334,11 @@ pub struct TransportConfig {
     pub tcp_mux_keepalive_interval: i64,
     #[serde(default = "default_protocol")]
     pub protocol: String,
+    /// Internal frpc/frps wire protocol: `v1` (default) or `v2`. An empty
+    /// value is treated as frpc's default `v1` and is omitted from generated
+    /// config, because older frpc builds reject unknown fields.
+    #[serde(default)]
+    pub wire_protocol: String,
     #[serde(
         rename = "connectServerLocalIP",
         alias = "connectServerLocalIp",

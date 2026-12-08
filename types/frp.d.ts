@@ -45,6 +45,7 @@ type TransportConfig = {
   tcpMux: boolean;
   tcpMuxKeepaliveInterval: number;
   protocol: string;
+  wireProtocol: string;
   connectServerLocalIP: string;
   proxyURL: string;
   tls: TransportTlsConfig;

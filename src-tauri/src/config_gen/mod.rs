@@ -215,6 +215,14 @@ impl ConfigGenerator {
             "protocol = \"{}\"\n",
             toml_escape(&server.transport.protocol)
         ));
+        // frpc's default is `v1`, and older frpc builds reject the unknown
+        // field, so emit it only when a non-default protocol was selected.
+        if !server.transport.wire_protocol.is_empty() && server.transport.wire_protocol != "v1" {
+            toml.push_str(&format!(
+                "wireProtocol = \"{}\"\n",
+                toml_escape(&server.transport.wire_protocol)
+            ));
+        }
         if !server.transport.connect_server_local_ip.is_empty() {
             toml.push_str(&format!(
                 "connectServerLocalIP = \"{}\"\n",

@@ -782,6 +782,15 @@ export default {
         requireMessage: "传输协议不能为空",
         tips: "{frpParameter}:<span class='font-black text-[#5A3DAA]'>transport.protocol</span> 与 frps 之间的通信协议。默认为 tcp。"
       },
+      transportWireProtocol: {
+        label: "线路协议",
+        requireMessage: "线路协议不能为空",
+        versionTooOld:
+          '当前实例使用的 frpc {version} 低于 0.69.0，不支持 transport.wireProtocol = "v2"，请先升级 frpc。',
+        versionUnknown:
+          '无法确认当前 frpc 版本；transport.wireProtocol = "v2" 需要 frpc 0.69.0 及以上。',
+        tips: "{frpParameter}:<span class='font-black text-[#5A3DAA]'>transport.wireProtocol</span> frpc 与 frps 之间的内部消息协议，支持 v1 和 v2，默认 v1。v2 需要 frpc 和 frps 均为 0.69.0 及以上；v2 客户端无法连接旧版 frps。"
+      },
       transportDialServerTimeout: {
         label: "连接超时",
         requireMessage: "连接超时不能为空",
