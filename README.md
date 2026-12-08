@@ -145,6 +145,7 @@ Run command: `sudo xattr -cr Frpc-Desktop.app`
 
 ## Milestones
 
+- 2026-12-08: Released v2.1.1 Wire protocol v2 option with frpc version guidance, and tray tunnel actions disabled while the app is locked
 - 2026-12-08: Released v2.1.0 In-app auto-updates, LAN device and service discovery, app lock, OIDC login, Traditional Chinese and Windows build fixes
 - 2026-11-17: Released v2.0.3 Custom metadata editor with `[metadatas]` import and export round-trip, exported config attribution, heartbeat import validation and more accurate unsaved-change warnings
 - 2026-11-16: Released v2.0.2 Unified instance creation with TOML and link import, tabbed configuration drawers, an independent app log level and a Windows portable build
