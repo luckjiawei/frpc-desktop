@@ -279,9 +279,9 @@ async fn platform(
                     _ => continue,
                 }
             };
-            let mac = if row.PhysAddrLen == 6 {
+            let mac = if row.PhysicalAddressLength == 6 {
                 mac_of(Some(
-                    &row.PhysAddr[..6]
+                    &row.PhysicalAddress[..6]
                         .iter()
                         .map(|byte| format!("{byte:02x}"))
                         .collect::<Vec<_>>()

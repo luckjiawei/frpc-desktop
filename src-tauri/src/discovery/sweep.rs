@@ -195,13 +195,26 @@ pub async fn sweep(
 /// ARP-resolved is still covered by the TCP pass.
 fn poke(scope: &Scope, targets: &[Ipv4Addr], cancel: &watch::Receiver<bool>) {
     use std::net::UdpSocket;
-    // Non-blocking on purpose: awaiting every datagram makes the kernel's ARP
-    // queue the bottleneck (3s for a /24), and losing one is harmless.
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+
+    // Build through socket2 so the egress interface can be selected on every
+    // platform, then hand the datagram socket to std. Reusing the descriptor
+    // keeps the non-blocking ARP burst on a single socket.
+    let Ok(socket) = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    ) else {
         return;
     };
+    let bind_address: socket2::SockAddr =
+        std::net::SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into();
+    if socket.bind(&bind_address).is_err()
+        || sockets::bind_interface(&socket, scope, false).is_err()
+    {
+        return;
+    }
+    let socket: UdpSocket = socket.into();
     let _ = socket.set_nonblocking(true);
-    let _ = sockets::bind_interface(&socket2_of(&socket), scope, false);
     for address in targets {
         if *cancel.borrow() {
             return;
@@ -209,19 +222,6 @@ fn poke(scope: &Scope, targets: &[Ipv4Addr], cancel: &watch::Receiver<bool>) {
         let target = scope.socket_address(IpAddr::V4(*address), 5353);
         let _ = socket.send_to(&[0u8], target);
     }
-}
-
-/// `bind_interface` takes a socket2 socket; duplicate the descriptor so the
-/// tokio socket stays owned by tokio.
-fn socket2_of(socket: &std::net::UdpSocket) -> socket2::Socket {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let fd = socket.as_raw_fd();
-    let duplicated = unsafe { libc::dup(fd) };
-    if duplicated < 0 {
-        return socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)
-            .expect("udp socket");
-    }
-    unsafe { socket2::Socket::from_raw_fd(duplicated) }
 }
 
 async fn emit(

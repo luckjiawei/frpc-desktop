@@ -5,14 +5,14 @@ use std::net::{IpAddr, SocketAddr};
 
 // Explicit egress interface selection is required even when routes overlap.
 // Fail closed if a platform refuses ordinary-user interface binding.
-pub fn bind_interface(socket: &Socket, scope: &Scope, ipv6: bool) -> io::Result<()> {
+pub fn bind_interface(sock: &Socket, scope: &Scope, ipv6: bool) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let index = std::num::NonZeroU32::new(scope.public.interface_index);
         if ipv6 {
-            socket.bind_device_by_index_v6(index)
+            sock.bind_device_by_index_v6(index)
         } else {
-            socket.bind_device_by_index_v4(index)
+            sock.bind_device_by_index_v4(index)
         }
     }
     #[cfg(target_os = "linux")]
@@ -30,7 +30,7 @@ pub fn bind_interface(socket: &Socket, scope: &Scope, ipv6: bool) -> io::Result<
         };
         let result = unsafe {
             libc::setsockopt(
-                socket.as_raw_fd(),
+                sock.as_raw_fd(),
                 level,
                 option,
                 &index as *const _ as *const libc::c_void,
@@ -59,7 +59,7 @@ pub fn bind_interface(socket: &Socket, scope: &Scope, ipv6: bool) -> io::Result<
         };
         let result = unsafe {
             setsockopt(
-                socket.as_raw_socket() as SOCKET,
+                sock.as_raw_socket() as SOCKET,
                 level,
                 option,
                 &index as *const _ as *const u8,
@@ -74,7 +74,7 @@ pub fn bind_interface(socket: &Socket, scope: &Scope, ipv6: bool) -> io::Result<
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (socket, scope, ipv6);
+        let _ = (sock, scope, ipv6);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "interface binding unavailable",
