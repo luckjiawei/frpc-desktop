@@ -62,6 +62,14 @@ To update an existing installation:
 winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 ```
 
+## What's New in 2.1
+
+- **App lock** — set a password in System Settings, then lock the app from the sidebar or the tray menu. Enable "Lock on startup" to require the password the next time Frpc-Desktop starts, or set an inactivity timeout to lock automatically. Only a salted Argon2 hash is stored on disk, and removing the lock requires the current password.
+- **In-app updates** — Frpc-Desktop checks GitHub Releases on startup and from the About page, then downloads, verifies and installs signed updates without leaving the app. On Linux this requires the AppImage build.
+- **LAN device and service discovery** — open Discovery to find devices and services on the selected network interface and turn a service into a proxy draft. See [Discovery](#discovery).
+- **OIDC authentication** — switch an instance's auth method to OIDC in the Server tab and fill in the Client ID, Client Secret and Token Endpoint URL, with optional Audience, Scope and additional endpoint parameters. Requires frpc 0.52.0 or newer.
+- **Traditional Chinese** — the interface is now also available in zh-TW.
+
 ## What's New in 2.0
 
 - **Rebuilt on Tauri 2** — smaller downloads and lower memory usage than the Electron version.
@@ -71,10 +79,8 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - **Refreshed UI** — light, dark, and system themes, collapsible sidebar with animated menu selection, and copyable addresses. Menu animations follow the system's reduced motion preference. Alerts, confirmations (including reset and delete), and input dialogs share a theme-aware style. Prompt descriptions are vertically centered with their status icons.
 - **Tabbed drawer configuration** — edit each instance's config and view its logs in a side drawer without leaving the page. The frpc settings drawer is split into Instance, Server, Transport, Web Server, and Log tabs, loads the latest saved configuration on opening, and its header contains only the instance title and close button. Instance name and auto connect on startup live in the Instance tab and are saved together with the frpc settings by the drawer's single Save action. If validation fails, the drawer switches to the first invalid field's tab and scrolls to and focuses that field. Card actions are aligned to the left, with Delete and Export config following the other actions. Export config saves the frpc instance's TOML with a comment header containing the Frpc-Desktop version, copyright, and project attribution. The Server tab also lists custom `[metadatas]` entries for viewing, editing, and removal; imported entries are written back when the frpc config is generated. The delete dialog identifies the instance and explains what will be removed before confirmation.
 - **Independent app log level** — choose how verbose the application log is in System Settings. Instance frpc and cloudflared log levels remain separate per instance.
-- **App lock** — set a password in System Settings, then lock the app from the sidebar or the tray menu. Enable "Lock on startup" to require the password the next time Frpc-Desktop starts, or set an inactivity timeout to lock automatically. Only a salted Argon2 hash is stored on disk, and removing the lock requires the current password.
 - **Unified instance creation** — New Instance opens one dialog where you pick the instance type. For frpc, create it blank, import a `frpc.toml`, or paste a `frp://` config link shared by Frpc-Desktop; TOML and link imports create the instance, server settings, proxies and Visitors atomically and then open its settings to select an frpc executable. Conflicting monitoring ports are reassigned automatically, relative certificate paths in an imported TOML are resolved against that file's directory, canceling or a failed import leaves no empty instance, and existing instances are untouched. A Copy link action on each frpc card shares that instance's server settings without local TLS paths. No app restart is needed.
 - **SQLite storage** — automatic, backup-safe import of existing 1.x data.
-- **In-app updates** — Frpc-Desktop checks GitHub Releases on startup and from the About page, then downloads, verifies and installs signed updates without leaving the app. On Linux this requires the AppImage build.
 
 ## TODO
 
