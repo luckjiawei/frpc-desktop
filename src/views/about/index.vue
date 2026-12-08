@@ -3,9 +3,8 @@ import gitcodeIcon from "@/assets/GitCode.svg";
 import Breadcrumb from "@/layout/compoenets/Breadcrumb.vue";
 import { useFrpcDesktopStore } from "@/store/frpcDesktop";
 import { send } from "@/utils/ipcUtils";
-import { isNewerVersion } from "@/utils/version";
 import { Icon } from "@iconify/vue";
-import { computed, defineComponent, onMounted, onUnmounted } from "vue";
+import { computed, defineComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { ipcRouters } from "@/core/IpcRouter";
 import pkg from "../../../package.json";
@@ -16,19 +15,8 @@ const { t } = useI18n();
 /**
  * 最后一个版本号
  */
-const isLastVersion = computed(() => {
-  if (!frpcDesktopStore.frpcDesktopLastRelease) {
-    return true;
-  }
-  // tagName相对固定
-  const tagName = frpcDesktopStore.frpcDesktopLastRelease["tag_name"];
-  if (!tagName) {
-    return true;
-  }
-  // 最后版本号
-  const lastVersion = (tagName || "").replace("v", "").toString();
-  return !isNewerVersion(lastVersion, pkg.version);
-});
+const isLastVersion = computed(() => !frpcDesktopStore.frpcDesktopHasUpdate);
+const latestVersion = computed(() => frpcDesktopStore.frpcDesktopLatestVersion);
 
 /**
  * 打开github issues
@@ -80,18 +68,13 @@ const handleGetLastVersion = () => {
 };
 
 const handleOpenNewVersion = () => {
+  if (!latestVersion.value) {
+    return;
+  }
   send(ipcRouters.SYSTEM.openUrl, {
-    url: frpcDesktopStore.frpcDesktopLastRelease["html_url"]
+    url: `https://github.com/luckjiawei/frpc-desktop/releases/tag/v${latestVersion.value}`
   });
 };
-
-onMounted(() => {
-  // handleGetLastVersion();
-});
-
-onUnmounted(() => {
-  // removeRouterListeners(ipcRouters.SYSTEM.getFrpcDesktopGithubLastRelease);
-});
 
 defineComponent({
   name: "About"
@@ -118,11 +101,11 @@ defineComponent({
             >v{{ pkg.version }}
           </el-link>
           <el-link
-            v-if="!isLastVersion && frpcDesktopStore.frpcDesktopLastRelease"
+            v-if="!isLastVersion && latestVersion"
             class="ml-2 text-[var(--el-color-success)] font-bold"
             type="success"
             @click="handleOpenNewVersion"
-            >v{{ frpcDesktopStore.frpcDesktopLastRelease.name }}
+            >v{{ latestVersion }}
           </el-link>
           <IconifyIconOffline
             class="ml-1.5 cursor-pointer check-update"

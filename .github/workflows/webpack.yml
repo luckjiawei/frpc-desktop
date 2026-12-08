@@ -93,12 +93,62 @@ jobs:
       - name: Rewrite SSH git URLs to HTTPS
         run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
 
+      - name: Configure Apple signing
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "Apple signing secrets are not configured; building unsigned."
+            exit 0
+          fi
+          set_env() {
+            if [ -n "$2" ]; then
+              printf '%s<<%s\n%s\n%s\n' "$1" "__${1}__" "$2" "__${1}__" >> "$GITHUB_ENV"
+            fi
+          }
+          set_env APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+          set_env APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+          set_env APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+          set_env APPLE_ID "$APPLE_ID"
+          set_env APPLE_PASSWORD "$APPLE_PASSWORD"
+          set_env APPLE_TEAM_ID "$APPLE_TEAM_ID"
+          set_env APPLE_API_KEY "$APPLE_API_KEY"
+          set_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            api_key_path="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s' "$APPLE_API_KEY_P8" > "$api_key_path"
+            set_env APPLE_API_KEY_PATH "$api_key_path"
+          fi
+
       - name: Install dependencies
         run: npm ci --verbose
         timeout-minutes: 15
 
+      - name: Verify updater signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not configured; updater artifacts cannot be signed."
+            exit 1
+          fi
+
       - name: Build Tauri
         run: npm run tauri:build -- ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - name: Package Windows portable
         if: matrix.os == 'windows-2022'
@@ -152,20 +202,85 @@ jobs:
       - name: Rewrite SSH git URLs to HTTPS
         run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
 
+      - name: Configure Apple signing
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "Apple signing secrets are not configured; building unsigned."
+            exit 0
+          fi
+          set_env() {
+            if [ -n "$2" ]; then
+              printf '%s<<%s\n%s\n%s\n' "$1" "__${1}__" "$2" "__${1}__" >> "$GITHUB_ENV"
+            fi
+          }
+          set_env APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+          set_env APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+          set_env APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+          set_env APPLE_ID "$APPLE_ID"
+          set_env APPLE_PASSWORD "$APPLE_PASSWORD"
+          set_env APPLE_TEAM_ID "$APPLE_TEAM_ID"
+          set_env APPLE_API_KEY "$APPLE_API_KEY"
+          set_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            api_key_path="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s' "$APPLE_API_KEY_P8" > "$api_key_path"
+            set_env APPLE_API_KEY_PATH "$api_key_path"
+          fi
+
       - name: Install dependencies
         run: npm ci --verbose
         timeout-minutes: 15
+
+      - name: Verify updater signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not configured; refusing to publish unsigned updates."
+            exit 1
+          fi
+
+      - name: Verify tag matches app version
+        shell: bash
+        run: |
+          package_version=$(node -p "require('./package.json').version")
+          tauri_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+          for version in "$package_version" "$tauri_version" "$cargo_version"; do
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match app version $version."
+              exit 1
+            fi
+          done
 
       - name: Build and Release Tauri
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
           # 先保持草稿：所有平台的包与 portable ZIP 上传成功后，才由 publish 任务公开
           releaseDraft: true
           prerelease: false
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
       - name: Package Windows portable

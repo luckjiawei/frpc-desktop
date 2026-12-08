@@ -21,6 +21,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_updater::UpdaterExt;
 
 pub struct AppState {
     pub db: DbManager,
@@ -241,6 +242,24 @@ macro_rules! tunnel_id_or_return {
             Err(resp) => return resp,
         }
     };
+}
+
+/// In-app updates can only replace the install formats Tauri knows how to
+/// update: the AppImage on Linux, the NSIS/MSI installers on Windows and the
+/// .app bundle on macOS. Debug builds run from the dev target directory, so
+/// they are never updated in place.
+fn updater_supported() -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("APPIMAGE").is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 #[tauri::command]
@@ -1361,6 +1380,117 @@ async fn handle_ipc_send(
                     "canceled": true,
                     "path": ""
                 }))
+            }
+        }
+        "system/updater/check" => {
+            if !updater_supported() {
+                return ApiResponse::success(serde_json::json!({
+                    "supported": false,
+                    "available": false
+                }));
+            }
+
+            let updater = match app.updater() {
+                Ok(updater) => updater,
+                Err(e) => return ApiResponse::internal_error(e.to_string()),
+            };
+
+            match updater.check().await {
+                Ok(Some(update)) => ApiResponse::success(serde_json::json!({
+                    "supported": true,
+                    "available": true,
+                    "currentVersion": update.current_version,
+                    "version": update.version,
+                    "body": update.body
+                })),
+                Ok(None) => ApiResponse::success(serde_json::json!({
+                    "supported": true,
+                    "available": false,
+                    "currentVersion": env!("CARGO_PKG_VERSION")
+                })),
+                Err(e) => {
+                    log::warn!("Failed to check for updates: {}", e);
+                    ApiResponse::internal_error(e.to_string())
+                }
+            }
+        }
+        "system/updater/install" => {
+            if !updater_supported() {
+                return ApiResponse::fail(
+                    "B1010",
+                    "This installation does not support in-app updates",
+                );
+            }
+
+            let updater = match app.updater() {
+                Ok(updater) => updater,
+                Err(e) => return ApiResponse::internal_error(e.to_string()),
+            };
+
+            let update = match updater.check().await {
+                Ok(Some(update)) => update,
+                Ok(None) => {
+                    return ApiResponse::success(serde_json::json!({
+                        "installed": false,
+                        "reason": "upToDate"
+                    }))
+                }
+                Err(e) => {
+                    log::warn!("Failed to check for updates before install: {}", e);
+                    return ApiResponse::internal_error(e.to_string());
+                }
+            };
+
+            let chunk_app = app.clone();
+            let finish_app = app.clone();
+            let bytes = match update
+                .download(
+                    move |chunk_length, content_length| {
+                        let _ = chunk_app.emit(
+                            "updater:progress",
+                            ApiResponse::success(serde_json::json!({
+                                "event": "progress",
+                                "chunkLength": chunk_length,
+                                "contentLength": content_length
+                            })),
+                        );
+                    },
+                    move || {
+                        let _ = finish_app.emit(
+                            "updater:progress",
+                            ApiResponse::success(serde_json::json!({
+                                "event": "installing"
+                            })),
+                        );
+                    },
+                )
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    log::warn!("Failed to download update: {}", e);
+                    return ApiResponse::internal_error(e.to_string());
+                }
+            };
+
+            // Windows installs replace the app and terminate the process with
+            // std::process::exit, so the regular RunEvent cleanup would not
+            // run. Stop frpc/cloudflared children first for every platform.
+            state.discovery.shutdown().await;
+            state.runtime.stop_all(app).await;
+
+            match update.install(bytes) {
+                Ok(()) => {
+                    let _ = app.emit(
+                        "updater:progress",
+                        ApiResponse::success(serde_json::json!({ "event": "installed" })),
+                    );
+                    ApiResponse::success(serde_json::json!({ "installed": true }))
+                }
+                Err(e) => {
+                    log::warn!("Failed to install update: {}", e);
+                    ApiResponse::internal_error(e.to_string())
+                }
             }
         }
         "system/getFrpcDesktopGithubLastRelease" => {

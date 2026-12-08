@@ -604,7 +604,20 @@ export default {
     },
     update: {
       newVersion: "🎉 发现新版本 {version}",
-      download: "去下载"
+      download: "去下载",
+      install: "立即更新",
+      later: "稍后",
+      autoHint:
+        "发现新版本，可立即下载并安装，完成后 Frpc-Desktop 会自动重启。",
+      viewRelease: "查看完整更新内容",
+      preparing: "正在准备更新…",
+      downloading: "正在下载更新… {percent}%",
+      downloadingUnknown: "正在下载更新…",
+      installing: "正在安装更新…",
+      restarting: "更新完成，正在重启…",
+      failedTitle: "更新失败",
+      failed: "更新失败：{message}",
+      checkFailed: "检查更新失败，请稍后重试"
     }
   },
   config: {

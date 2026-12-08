@@ -423,7 +423,20 @@ export default {
     },
     update: {
       newVersion: "🎉 新版本 {version}",
-      download: "下載"
+      download: "下載",
+      install: "立即更新",
+      later: "稍後",
+      autoHint:
+        "發現新版本，可立即下載並安裝，完成後 Frpc-Desktop 會自動重新啟動。",
+      viewRelease: "查看完整更新內容",
+      preparing: "正在準備更新…",
+      downloading: "正在下載更新… {percent}%",
+      downloadingUnknown: "正在下載更新…",
+      installing: "正在安裝更新…",
+      restarting: "更新完成，正在重新啟動…",
+      failedTitle: "更新失敗",
+      failed: "更新失敗：{message}",
+      checkFailed: "檢查更新失敗，請稍後再試"
     }
   },
   config: {

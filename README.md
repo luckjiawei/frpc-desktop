@@ -74,6 +74,7 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - **App lock** — set a password in System Settings, then lock the app from the sidebar or the tray menu. Enable "Lock on startup" to require the password the next time Frpc-Desktop starts, or set an inactivity timeout to lock automatically. Only a salted Argon2 hash is stored on disk, and removing the lock requires the current password.
 - **Unified instance creation** — New Instance opens one dialog where you pick the instance type. For frpc, create it blank, import a `frpc.toml`, or paste a `frp://` config link shared by Frpc-Desktop; TOML and link imports create the instance, server settings, proxies and Visitors atomically and then open its settings to select an frpc executable. Conflicting monitoring ports are reassigned automatically, relative certificate paths in an imported TOML are resolved against that file's directory, canceling or a failed import leaves no empty instance, and existing instances are untouched. A Copy link action on each frpc card shares that instance's server settings without local TLS paths. No app restart is needed.
 - **SQLite storage** — automatic, backup-safe import of existing 1.x data.
+- **In-app updates** — Frpc-Desktop checks GitHub Releases on startup and from the About page, then downloads, verifies and installs signed updates without leaving the app. On Linux this requires the AppImage build.
 
 ## TODO
 
@@ -94,6 +95,7 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - [x] Light, dark, and system appearance
 - [x] Run multiple frpc instances (different frps servers) at the same time
 - [x] Cloudflare Tunnel (cloudflared) instances alongside frpc
+- [x] In-app automatic updates
 
 ## Development
 
@@ -104,6 +106,8 @@ npm ci
 npm run tauri:dev    # run the desktop app in development mode
 npm run tauri:build  # build installers for the current platform
 ```
+
+Release builds also create signed updater artifacts. Set `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one) before `tauri:build`; development mode does not need it.
 
 ## Discovery
 

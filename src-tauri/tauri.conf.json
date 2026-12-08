@@ -30,6 +30,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,5 +38,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI3MzFCN0ExOEYwRTRFNzkKUldSNVRnNlBvYmN4SjkyUWo1K080UXg1eS9TSmhCUm5lclQ4UWVjVEFVMG5RTjFkUS91b3NKMnEK",
+      "endpoints": [
+        "https://github.com/luckjiawei/frpc-desktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

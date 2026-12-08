@@ -33,7 +33,6 @@ app
     useTunnelStore().init();
     const frpcDesktopStore = useFrpcDesktopStore();
     frpcDesktopStore.onListenerDownloadedVersion();
-    frpcDesktopStore.onListenerFrpcDesktopGithubLastRelease();
     frpcDesktopStore.refreshDownloadedVersion();
     window.setTimeout(() => {
       frpcDesktopStore.checkNewVersion(false);

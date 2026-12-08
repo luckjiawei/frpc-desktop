@@ -1,5 +1,22 @@
 type FrpcDesktopProxy = FrpcProxyConfig & {};
 
+/** system/updater/check 返回的更新状态 */
+interface AppUpdateInfo {
+  /** 当前安装方式是否支持应用内更新（Linux 非 AppImage、开发模式为 false） */
+  supported: boolean;
+  available: boolean;
+  currentVersion?: string;
+  version?: string;
+  body?: string | null;
+}
+
+/** updater:progress 事件 */
+interface AppUpdateProgress {
+  event: "progress" | "installing" | "installed";
+  chunkLength?: number;
+  contentLength?: number | null;
+}
+
 type TunnelProvider = "frpc" | "cloudflared";
 
 /** 隧道实例（t_frpcd_tunnels）；默认实例 id 为 "1"，始终是 frpc */

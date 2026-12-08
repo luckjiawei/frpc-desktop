@@ -74,6 +74,7 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - **应用锁**：在系统设置中设置密码后，可通过侧边栏或托盘菜单立即锁定应用；开启“启动时锁定”后，下次启动 Frpc-Desktop 需要输入密码才能进入，也可以设置无操作后自动锁定的时间。磁盘上只保存带盐的 Argon2 哈希，移除应用锁需要验证当前密码。
 - **统一的新建实例入口**：点击“新建实例”后在弹窗中选择实例类型。frpc 可以手动填写、导入 frpc.toml，或粘贴 Frpc-Desktop 分享的 frp:// 配置链接；TOML 和链接导入会在同一事务中创建实例、服务端设置、代理和 Visitor，并自动打开配置抽屉供选择 frpc 程序。监控端口冲突时自动分配空闲端口；导入的 TOML 中的相对证书路径会按该文件所在目录转换为绝对路径；取消或导入失败不会留下空实例，已有实例不受影响。每个 frpc 实例卡片提供“复制链接”，分享服务器设置但不包含本机 TLS 文件路径。无需重启软件。
 - **SQLite 存储**：自动安全导入 1.x 的现有数据。
+- **应用内自动更新**：Frpc-Desktop 会在启动时和“关于”页面检查 GitHub Releases，发现新版本后可在应用内下载、校验并安装带签名的更新；Linux 需要 AppImage 版本。
 
 ## TODO
 
@@ -94,6 +95,7 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - [x] 支持浅色、深色和跟随系统外观
 - [x] 支持同时运行多个 frpc 实例（连接不同的 frps）
 - [x] 支持 Cloudflare Tunnel（cloudflared）实例，可与 frpc 同时运行
+- [x] 应用内自动更新
 
 
 ## 开发
@@ -105,6 +107,8 @@ npm ci
 npm run tauri:dev    # 以开发模式运行桌面应用
 npm run tauri:build  # 为当前平台构建安装包
 ```
+
+正式构建还会生成带签名的更新包。执行 `tauri:build` 前需设置 `TAURI_SIGNING_PRIVATE_KEY`（私钥有密码时还需设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）；开发模式不需要。
 
 ## 发现
 

@@ -652,7 +652,20 @@ export default {
     },
     update: {
       newVersion: "🎉 New version {version}",
-      download: "Download"
+      download: "Download",
+      install: "Update now",
+      later: "Later",
+      autoHint:
+        "A new version is available. Download and install it now, and Frpc-Desktop will restart automatically.",
+      viewRelease: "View full release notes",
+      preparing: "Preparing update…",
+      downloading: "Downloading update… {percent}%",
+      downloadingUnknown: "Downloading update…",
+      installing: "Installing update…",
+      restarting: "Update installed. Restarting…",
+      failedTitle: "Update failed",
+      failed: "Update failed: {message}",
+      checkFailed: "Unable to check for updates"
     }
   },
   config: {

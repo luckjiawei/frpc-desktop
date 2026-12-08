@@ -251,6 +251,14 @@ export const ipcRouters: IpcRouters = {
     getFrpcDesktopGithubLastRelease: {
       path: "system/getFrpcDesktopGithubLastRelease",
       controller: "systemController.getFrpcDesktopGithubLastRelease"
+    },
+    checkUpdate: {
+      path: "system/updater/check",
+      controller: "updaterController.check"
+    },
+    installUpdate: {
+      path: "system/updater/install",
+      controller: "updaterController.install"
     }
   }
 };
@@ -275,5 +283,9 @@ export const listeners: Listeners = {
   appLock: {
     listenerMethod: "appLock.lock",
     channel: "app:lock"
+  },
+  updateProgress: {
+    listenerMethod: "updater.progress",
+    channel: "updater:progress"
   }
 };
