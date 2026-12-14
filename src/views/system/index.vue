@@ -11,6 +11,7 @@ import type { FormInstance, FormRules } from "element-plus";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ipcRouters } from "@/core/IpcRouter";
+import DiagnosticsExportDrawer from "./DiagnosticsExportDrawer.vue";
 
 defineOptions({
   name: "SystemPage"
@@ -21,6 +22,7 @@ const frpcDesktopStore = useFrpcDesktopStore();
 const appLockStore = useAppLockStore();
 const loading = ref(true);
 const saving = ref(false);
+const diagnosticsVisible = ref(false);
 const formData = ref<FrpcSystemConfiguration>({
   launchAtStartup: false,
   silentStartup: false,
@@ -479,6 +481,31 @@ onUnmounted(() => {
               </el-form-item>
             </el-col>
             <el-col :span="24">
+              <el-form-item :label="t('system.diagnostics.label')">
+                <div class="diagnostics-entry">
+                  <div class="min-w-0">
+                    <div class="font-medium">
+                      {{ t("system.diagnostics.title") }}
+                    </div>
+                    <p class="m-0 text-xs leading-5 text-text_color_secondary">
+                      {{ t("system.diagnostics.description") }}
+                    </p>
+                  </div>
+                  <el-button
+                    type="primary"
+                    plain
+                    class="shrink-0"
+                    @click="diagnosticsVisible = true"
+                  >
+                    <template #icon>
+                      <IconifyIconOffline icon="export" />
+                    </template>
+                    {{ t("system.diagnostics.action") }}
+                  </el-button>
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
               <el-form-item :label="t('config.button.resetAll')">
                 <div class="flex flex-col gap-1 items-start">
                   <el-button type="danger" plain @click="handleResetAll">
@@ -649,6 +676,8 @@ onUnmounted(() => {
             </el-button>
           </template>
         </el-dialog>
+
+        <DiagnosticsExportDrawer v-model="diagnosticsVisible" />
       </div>
     </div>
   </div>
@@ -683,5 +712,16 @@ onUnmounted(() => {
 .remove-dialog-description {
   color: var(--el-text-color-regular);
   line-height: 1.6;
+}
+
+.diagnostics-entry {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
 }
 </style>

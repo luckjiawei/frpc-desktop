@@ -348,6 +348,78 @@ export default {
         removeRequired: "请输入当前密码"
       }
     },
+    diagnostics: {
+      label: "诊断与日志",
+      title: "导出诊断报告",
+      description:
+        "把应用信息、实例配置、日志和插件清单打包成脱敏 ZIP，只保存在本机。",
+      action: "导出诊断报告",
+      drawerTitle: "导出诊断报告",
+      scope: {
+        label: "实例范围",
+        current: "当前实例",
+        all: "全部实例",
+        allWithCount: "全部实例（{count} 个）",
+        currentHint: "将导出「{name}」的配置和日志。",
+        allHint: "将导出全部 {count} 个实例的配置和日志。",
+        noCurrent: "当前没有选中的实例，将改为导出全部实例。",
+        noInstances: "还没有可导出的实例",
+        noInstancesHint: "先创建实例并保存配置，再回来导出诊断报告。"
+      },
+      logRange: {
+        label: "日志范围",
+        h1: "最近 1 小时",
+        h24: "最近 24 小时",
+        d7: "最近 7 天",
+        hint: "按时间窗截断日志；单个文件最多 10 MB，整包最多 50 MB。"
+      },
+      privacy: {
+        label: "严格隐私模式",
+        hint: "默认保留服务地址和端口，便于排查连接问题；开启后会把 IP 地址和域名也做哈希处理。"
+      },
+      contents: {
+        label: "将包含的内容",
+        manifestHint: "报告版本、生成时间和文件清单",
+        runtimeHint: "应用版本、系统、架构、frpc 版本与运行状态",
+        configHint: "脱敏后的生效配置",
+        logsHint: "desktop.log、frpc-stdout.log、frpc-stderr.log",
+        pluginsHint: "插件名称、版本和启用状态，不含插件密钥"
+      },
+      redaction: {
+        label: "脱敏说明",
+        fields:
+          "token、密码、密钥、Webhook 等字段和认证段统一替换为 ***REDACTED***；日志中的 Bearer、JWT、私钥和带密码 URL 会被识别替换，打包前再做一次关键词扫描。",
+        local: "本机用户名、家目录和主机名默认脱敏；无法确定的内容直接删除。",
+        upload: "报告只保存在本机，不会上传，也不会发起网络请求。"
+      },
+      progress: {
+        label: "正在生成报告",
+        prepare: "准备中",
+        collecting: "采集应用与实例信息",
+        logs: "读取日志",
+        redacting: "脱敏处理",
+        packaging: "打包 ZIP",
+        done: "完成"
+      },
+      result: {
+        title: "导出成功",
+        size: "文件大小",
+        instances: "实例数",
+        logFiles: "日志文件",
+        redactedFields: "脱敏字段",
+        openFolder: "打开所在目录",
+        copyPath: "复制路径",
+        again: "再次导出",
+        openFailed: "无法打开所在目录，请手动前往该路径",
+        copied: "路径已复制"
+      },
+      error: {
+        title: "导出失败",
+        hint: "报告没有生成。请按提示检查对应文件后重试，界面不会展示文件内容。",
+        retry: "重试"
+      },
+      start: "开始导出"
+    },
     resetAllHint: "删除所有实例、代理和系统设置，已下载的 frpc 版本会保留。",
     alert: {
       resetAll: {

@@ -165,6 +165,79 @@ export default {
         removeRequired: "請輸入目前密碼"
       }
     },
+    diagnostics: {
+      label: "診斷與日誌",
+      title: "匯出診斷報告",
+      description:
+        "把應用程式資訊、實例設定、日誌與外掛清單打包成去識別化 ZIP，只保存在本機。",
+      action: "匯出診斷報告",
+      drawerTitle: "匯出診斷報告",
+      scope: {
+        label: "實例範圍",
+        current: "目前實例",
+        all: "全部實例",
+        allWithCount: "全部實例（{count} 個）",
+        currentHint: "將匯出「{name}」的設定與日誌。",
+        allHint: "將匯出全部 {count} 個實例的設定與日誌。",
+        noCurrent: "目前沒有選取的實例，將改為匯出全部實例。",
+        noInstances: "尚無可匯出的實例",
+        noInstancesHint: "請先建立實例並儲存設定，再回來匯出診斷報告。"
+      },
+      logRange: {
+        label: "日誌範圍",
+        h1: "最近 1 小時",
+        h24: "最近 24 小時",
+        d7: "最近 7 天",
+        hint: "依時間範圍截斷日誌；單一檔案最多 10 MB，整包最多 50 MB。"
+      },
+      privacy: {
+        label: "嚴格隱私模式",
+        hint: "預設保留伺服器位址與連接埠，方便排查連線問題；開啟後會把 IP 位址與網域名稱也做雜湊處理。"
+      },
+      contents: {
+        label: "將包含的內容",
+        manifestHint: "報告版本、產生時間與檔案清單",
+        runtimeHint: "應用程式版本、系統、架構、frpc 版本與執行狀態",
+        configHint: "去識別化後的有效設定",
+        logsHint: "desktop.log、frpc-stdout.log、frpc-stderr.log",
+        pluginsHint: "外掛名稱、版本與啟用狀態，不含外掛金鑰"
+      },
+      redaction: {
+        label: "去識別化說明",
+        fields:
+          "token、密碼、金鑰、Webhook 等欄位與認證段落統一替換為 ***REDACTED***；日誌中的 Bearer、JWT、私鑰與帶密碼 URL 會被辨識替換，打包前再做一次關鍵字掃描。",
+        local:
+          "本機使用者名稱、家目錄與主機名稱預設去識別化；無法確定的內容直接刪除。",
+        upload: "報告只保存在本機，不會上傳，也不會發起網路請求。"
+      },
+      progress: {
+        label: "正在產生報告",
+        prepare: "準備中",
+        collecting: "收集應用程式與實例資訊",
+        logs: "讀取日誌",
+        redacting: "去識別化處理",
+        packaging: "打包 ZIP",
+        done: "完成"
+      },
+      result: {
+        title: "匯出成功",
+        size: "檔案大小",
+        instances: "實例數",
+        logFiles: "日誌檔案",
+        redactedFields: "去識別化欄位",
+        openFolder: "開啟所在資料夾",
+        copyPath: "複製路徑",
+        again: "再次匯出",
+        openFailed: "無法開啟所在資料夾，請手動前往該路徑",
+        copied: "路徑已複製"
+      },
+      error: {
+        title: "匯出失敗",
+        hint: "報告沒有產生。請依提示檢查對應檔案後重試，介面不會顯示檔案內容。",
+        retry: "重試"
+      },
+      start: "開始匯出"
+    },
     resetAllHint: "刪除所有實例、代理與系統設定。已下載的 frpc 版本會保留。",
     alert: {
       resetAll: {

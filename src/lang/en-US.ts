@@ -385,6 +385,85 @@ export default {
         removeRequired: "Enter your current password"
       }
     },
+    diagnostics: {
+      label: "Diagnostics & logs",
+      title: "Export diagnostic report",
+      description:
+        "Package app information, instance configs, logs and plugins into a redacted ZIP that stays on this computer.",
+      action: "Export report",
+      drawerTitle: "Export Diagnostic Report",
+      scope: {
+        label: "Instance scope",
+        current: "Current instance",
+        all: "All instances",
+        allWithCount: "All instances ({count})",
+        currentHint: "Exports the configuration and logs of {name}.",
+        allHint: "Exports the configuration and logs of all {count} instances.",
+        noCurrent:
+          "No current instance is selected, so all instances will be exported.",
+        noInstances: "No instances to export yet",
+        noInstancesHint:
+          "Create an instance and save its configuration, then come back to export a diagnostic report."
+      },
+      logRange: {
+        label: "Log range",
+        h1: "Last hour",
+        h24: "Last 24 hours",
+        d7: "Last 7 days",
+        hint: "Logs are cut to the selected time window. Each file is capped at 10 MB and the whole report at 50 MB."
+      },
+      privacy: {
+        label: "Strict privacy mode",
+        hint: "Server addresses and ports are kept by default to help diagnose connectivity. Turn this on to hash IP addresses and domain names too."
+      },
+      contents: {
+        label: "What the report contains",
+        manifestHint: "Report version, generation time and file list",
+        runtimeHint:
+          "App version, OS, architecture, frpc version and run state",
+        configHint: "Effective configuration after redaction",
+        logsHint: "desktop.log, frpc-stdout.log, frpc-stderr.log",
+        pluginsHint:
+          "Plugin names, versions and enabled state, without plugin keys"
+      },
+      redaction: {
+        label: "Redaction",
+        fields:
+          "Fields such as token, password, secret and webhook, plus auth sections, become ***REDACTED***. Bearer tokens, JWTs, private keys and URLs with credentials in logs are detected and replaced, then the whole package is scanned once more.",
+        local:
+          "The local user name, home directory and host name are redacted by default; anything uncertain is removed.",
+        upload:
+          "The report stays on this computer. Nothing is uploaded and no network request is made."
+      },
+      progress: {
+        label: "Generating report",
+        prepare: "Preparing",
+        collecting: "Collecting app and instance information",
+        logs: "Reading logs",
+        redacting: "Redacting",
+        packaging: "Packaging ZIP",
+        done: "Done"
+      },
+      result: {
+        title: "Export complete",
+        size: "File size",
+        instances: "Instances",
+        logFiles: "Log files",
+        redactedFields: "Redacted fields",
+        openFolder: "Open containing folder",
+        copyPath: "Copy path",
+        again: "Export again",
+        openFailed:
+          "Could not open the containing folder. Open the path manually.",
+        copied: "Path copied"
+      },
+      error: {
+        title: "Export failed",
+        hint: "The report was not created. Check the file named above and try again; file contents are never shown here.",
+        retry: "Retry"
+      },
+      start: "Start export"
+    },
     resetAllHint:
       "Deletes all instances, proxies and system settings. Downloaded frpc versions are kept.",
     alert: {
