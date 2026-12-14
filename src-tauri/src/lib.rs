@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod config_gen;
 pub mod db;
+pub mod diagnostics;
 pub mod discovery;
 pub mod downloader;
 pub mod models;

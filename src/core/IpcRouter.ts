@@ -199,6 +199,12 @@ export const ipcRouters: IpcRouters = {
       controller: "discoveryController.stop"
     }
   },
+  DIAGNOSTICS: {
+    exportReport: {
+      path: "diagnostics/export",
+      controller: "diagnosticsController.exportReport"
+    }
+  },
   SYSTEM: {
     getSystemConfig: {
       path: "system/getSystemConfig",
@@ -291,5 +297,9 @@ export const listeners: Listeners = {
   updateProgress: {
     listenerMethod: "updater.progress",
     channel: "updater:progress"
+  },
+  diagnosticsProgress: {
+    listenerMethod: "diagnosticsController.progress",
+    channel: "diagnosticsProgress"
   }
 };
