@@ -45,6 +45,7 @@ pub struct LogFile {
     pub zip_path: String,
     pub content: Vec<u8>,
     pub original_bytes: usize,
+    pub log_range_applied: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +112,7 @@ pub async fn collect(
                     .unwrap_or_else(|| CloudflaredSettings::new(&tunnel.id))
             };
             let config_toml = cloudflared_config_toml(&tunnel, &settings);
-            let (config_toml, count) = redactor.redact_text(&config_toml);
+            let (config_toml, count) = redactor.redact_toml(&config_toml)?;
             redacted_fields += count;
             instances.push(InstanceConfig {
                 id: tunnel.id.clone(),
@@ -143,7 +144,7 @@ pub async fn collect(
             let log_path = instance_log_path(paths, tunnel);
             let raw_toml =
                 ConfigGenerator::gen_toml_config(&redacted_server, &redacted_proxies, &log_path);
-            let (config_toml, count) = redactor.redact_text(&raw_toml);
+            let (config_toml, count) = redactor.redact_toml(&raw_toml)?;
             redacted_fields += count;
             instances.push(InstanceConfig {
                 id: tunnel.id.clone(),
@@ -264,29 +265,29 @@ fn instance_log_path(paths: &DiagnosticsPaths, tunnel: &Tunnel) -> PathBuf {
 }
 
 fn cloudflared_config_toml(tunnel: &Tunnel, settings: &CloudflaredSettings) -> String {
-    format!(
-        "# Effective cloudflared settings (redacted report)\n\
-         provider = \"cloudflared\"\n\
-         name = \"{}\"\n\
-         tunnelId = \"{}\"\n\
-         cloudflaredVersion = {}\n\
-         customCloudflaredPath = \"{}\"\n\
-         token = \"{}\"\n\
-         protocol = \"{}\"\n\
-         edgeIpVersion = \"{}\"\n\
-         logLevel = \"{}\"\n",
-        tunnel.name,
-        tunnel.id,
-        settings
-            .cloudflared_version
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "null".to_string()),
-        settings.custom_cloudflared_path,
-        REDACTED,
-        settings.protocol,
-        settings.edge_ip_version,
-        settings.log_level,
-    )
+    let mut table = toml::map::Map::new();
+    for (key, value) in [
+        ("provider", "cloudflared"),
+        ("name", tunnel.name.as_str()),
+        ("tunnelId", tunnel.id.as_str()),
+        (
+            "customCloudflaredPath",
+            settings.custom_cloudflared_path.as_str(),
+        ),
+        ("token", REDACTED),
+        ("protocol", settings.protocol.as_str()),
+        ("edgeIpVersion", settings.edge_ip_version.as_str()),
+        ("logLevel", settings.log_level.as_str()),
+    ] {
+        table.insert(key.to_string(), toml::Value::String(value.to_string()));
+    }
+    if let Some(version) = settings.cloudflared_version {
+        table.insert(
+            "cloudflaredVersion".to_string(),
+            toml::Value::Integer(version),
+        );
+    }
+    toml::to_string(&table).unwrap_or_default()
 }
 
 fn collect_plugins(output: &mut Vec<PluginInfo>, proxy: &crate::models::FrpcProxy) {
@@ -317,12 +318,13 @@ fn collect_logs(
         return Ok(0);
     };
     let text = String::from_utf8_lossy(&bytes);
-    let filtered = filter_log_lines(&text, cutoff);
+    let (filtered, log_range_applied) = filter_log_lines(&text, cutoff);
     let (redacted, count) = redactor.redact_text(&filtered);
     logs.push(LogFile {
         zip_path,
         content: redacted.into_bytes(),
         original_bytes: bytes.len(),
+        log_range_applied,
     });
     Ok(count)
 }
@@ -337,25 +339,28 @@ fn read_tail_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-fn filter_log_lines(text: &str, cutoff: chrono::DateTime<Local>) -> String {
+fn filter_log_lines(text: &str, cutoff: chrono::DateTime<Local>) -> (String, bool) {
     let cutoff_naive = cutoff.naive_local();
     let mut saw_timestamp = false;
     let mut kept = Vec::new();
+    let mut keep_record = false;
     for line in text.lines() {
         match parse_log_timestamp(line) {
             Some(parsed) => {
                 saw_timestamp = true;
-                if parsed >= cutoff_naive {
+                keep_record = parsed >= cutoff_naive;
+                if keep_record {
                     kept.push(line.to_string());
                 }
             }
-            None => kept.push(line.to_string()),
+            None if keep_record => kept.push(line.to_string()),
+            None => {}
         }
     }
     if !saw_timestamp {
-        return text.to_string();
+        return (text.to_string(), false);
     }
-    kept.join("\n")
+    (kept.join("\n"), true)
 }
 
 fn parse_log_timestamp(line: &str) -> Option<NaiveDateTime> {
@@ -365,11 +370,25 @@ fn parse_log_timestamp(line: &str) -> Option<NaiveDateTime> {
         "%Y-%m-%dT%H:%M:%S%.3f",
         "%Y-%m-%dT%H:%M:%S",
     ];
-    for (index, _) in line.char_indices().take(40) {
-        for format in formats {
-            if let Ok(parsed) = NaiveDateTime::parse_from_str(&line[index..], format) {
-                return Some(parsed);
-            }
+    let timestamp = if let Some(rest) = line.strip_prefix('[') {
+        rest.split_once(']')?.0
+    } else {
+        let prefix = line.get(..19)?;
+        let suffix = &line[19..];
+        if suffix.starts_with('.') {
+            let digits = suffix
+                .chars()
+                .skip(1)
+                .take_while(|ch| ch.is_ascii_digit())
+                .count();
+            line.get(..20 + digits)?
+        } else {
+            prefix
+        }
+    };
+    for format in formats {
+        if let Ok(parsed) = NaiveDateTime::parse_from_str(timestamp, format) {
+            return Some(parsed);
         }
     }
     None
@@ -410,4 +429,42 @@ fn os_version() -> String {
 
 fn kernel_version() -> String {
     sysinfo::System::kernel_version().unwrap_or_else(|| "".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_timestamped_records_with_continuations() {
+        let cutoff = Local::now() - Duration::hours(1);
+        let old = (cutoff - Duration::hours(1)).format("%Y-%m-%d %H:%M:%S%.3f");
+        let recent = (cutoff + Duration::minutes(30)).format("%Y-%m-%d %H:%M:%S%.3f");
+        let input = format!("[{old}] [info] old\nold stack\n[{recent}] [error] new\nnew stack");
+        let (filtered, applied) = filter_log_lines(&input, cutoff);
+        assert!(applied);
+        assert!(!filtered.contains("old"));
+        assert!(filtered.contains("new stack"));
+        assert_eq!(
+            filter_log_lines("no timestamp", cutoff),
+            ("no timestamp".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn all_supported_time_windows_filter_older_records() {
+        let now = Local::now();
+        for hours in [1, 24, 168] {
+            let cutoff = now - Duration::hours(hours);
+            let old = (cutoff - Duration::minutes(10)).format("%Y-%m-%d %H:%M:%S%.3f");
+            let recent = (cutoff + Duration::minutes(10)).format("%Y-%m-%d %H:%M:%S%.3f");
+            let input = format!(
+                "[{old}] [info] old\nold continuation\n[{recent}] [error] current\ncontinuation"
+            );
+            let (filtered, applied) = filter_log_lines(&input, cutoff);
+            assert!(applied);
+            assert!(!filtered.contains("old"));
+            assert!(filtered.contains("current\ncontinuation"));
+        }
+    }
 }

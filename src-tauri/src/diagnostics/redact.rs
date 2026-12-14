@@ -20,6 +20,10 @@ impl RedactionContext {
     /// plausibly carry credentials are treated as sensitive.
     fn is_sensitive_key(key: &str) -> bool {
         let lower = key.to_ascii_lowercase();
+        let normalized: String = lower
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect();
         let exact = [
             "auth",
             "authorization",
@@ -36,6 +40,7 @@ impl RedactionContext {
             "secret_key",
             "secretkey",
             "client_secret",
+            "passphrase",
             "clientsecret",
             "credential",
             "credentials",
@@ -58,6 +63,20 @@ impl RedactionContext {
             "webhook",
         ];
         substrings.iter().any(|candidate| lower.contains(candidate))
+            || [
+                "token",
+                "secret",
+                "password",
+                "passwd",
+                "passphrase",
+                "apikey",
+                "privatekey",
+                "accesskey",
+                "credential",
+                "webhook",
+            ]
+            .iter()
+            .any(|candidate| normalized.contains(candidate))
     }
 
     fn sensitive_assignment_keys() -> &'static [&'static str] {
@@ -74,6 +93,14 @@ impl RedactionContext {
             "refresh_token",
             "private_key",
             "client_secret",
+            "secret_key",
+            "passphrase",
+            "secretkey",
+            "clientsecret",
+            "accesstoken",
+            "refreshtoken",
+            "privatekey",
+            "cookie",
             "authorization",
             "auth",
             "signature",
@@ -115,8 +142,49 @@ impl RedactionContext {
                     .collect();
                 (Value::Array(output), count)
             }
+            Value::String(text) => {
+                let (text, count) = self.redact_text(text);
+                (Value::String(text), count)
+            }
             other => (other.clone(), 0),
         }
+    }
+
+    pub fn redact_toml(&self, text: &str) -> Result<(String, usize), String> {
+        fn visit(ctx: &RedactionContext, value: &mut toml::Value, auth: bool) -> usize {
+            match value {
+                toml::Value::Table(table) => {
+                    let mut count = 0;
+                    for (key, field) in table.iter_mut() {
+                        let is_auth = key.eq_ignore_ascii_case("auth");
+                        if (auth && !key.eq_ignore_ascii_case("method") && !field.is_table())
+                            || (!is_auth && RedactionContext::is_sensitive_key(key))
+                        {
+                            *field = toml::Value::String(REDACTED.to_string());
+                            count += 1;
+                        } else {
+                            count += visit(ctx, field, auth || is_auth);
+                        }
+                    }
+                    count
+                }
+                toml::Value::Array(items) => {
+                    items.iter_mut().map(|item| visit(ctx, item, auth)).sum()
+                }
+                toml::Value::String(text) => {
+                    let (redacted, count) = ctx.redact_text(text);
+                    *text = redacted;
+                    count
+                }
+                _ => 0,
+            }
+        }
+        let mut value =
+            toml::from_str::<toml::Value>(text).map_err(|_| "Invalid configuration".to_string())?;
+        let count = visit(self, &mut value, false);
+        let output =
+            toml::to_string(&value).map_err(|_| "Cannot serialize configuration".to_string())?;
+        Ok((output, count))
     }
 
     /// Redacts frpc server settings before the effective TOML is rendered.
@@ -206,6 +274,10 @@ impl RedactionContext {
         let mut count = 0;
         let mut output = text.to_string();
 
+        let (cookie_out, cookie_count) = redact_cookie_headers(&output);
+        output = cookie_out;
+        count += cookie_count;
+
         let (pem_out, pem_count) = redact_pem_blocks(&output);
         output = pem_out;
         count += pem_count;
@@ -229,6 +301,10 @@ impl RedactionContext {
         let (assign_out, assign_count) = redact_assignments(&output);
         output = assign_out;
         count += assign_count;
+
+        let (normalized_out, normalized_count) = redact_named_fields(&output);
+        output = normalized_out;
+        count += normalized_count;
 
         let replaced = self.replace_paths(&output);
         if replaced != output {
@@ -286,6 +362,100 @@ fn hash_identifier(value: &str) -> String {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn redact_cookie_headers(text: &str) -> (String, usize) {
+    let mut count = 0;
+    let mut output = String::new();
+    for line in text.split_inclusive('\n') {
+        let lower = line.to_ascii_lowercase();
+        if let Some(start) = lower.find("cookie:") {
+            let value_start = start + "cookie:".len();
+            output.push_str(&line[..value_start]);
+            output.push(' ');
+            output.push_str(REDACTED);
+            if line.ends_with('\n') {
+                output.push('\n');
+            }
+            count += 1;
+        } else {
+            output.push_str(line);
+        }
+    }
+    (output, count)
+}
+
+fn redact_named_fields(text: &str) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    let mut copied = 0;
+    let mut output = String::new();
+    let mut count = 0;
+    while cursor < bytes.len() {
+        if !(bytes[cursor].is_ascii_alphabetic() || bytes[cursor] == b'_') {
+            cursor += 1;
+            continue;
+        }
+        let start = cursor;
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_alphanumeric() || matches!(bytes[cursor], b'_' | b'-'))
+        {
+            cursor += 1;
+        }
+        if !RedactionContext::is_sensitive_key(&text[start..cursor]) {
+            continue;
+        }
+        let mut operator = cursor;
+        if operator < bytes.len() && matches!(bytes[operator], b'"' | b'\'') {
+            operator += 1;
+        }
+        while operator < bytes.len() && matches!(bytes[operator], b' ' | b'\t') {
+            operator += 1;
+        }
+        if operator >= bytes.len() || !matches!(bytes[operator], b'=' | b':') {
+            continue;
+        }
+        let mut value_start = operator + 1;
+        while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+            value_start += 1;
+        }
+        if value_start >= bytes.len() || matches!(bytes[value_start], b'\r' | b'\n') {
+            continue;
+        }
+        let quote = if matches!(bytes[value_start], b'"' | b'\'') {
+            let quote = bytes[value_start];
+            value_start += 1;
+            Some(quote)
+        } else {
+            None
+        };
+        let mut end = value_start;
+        while end < bytes.len() {
+            if let Some(quote) = quote {
+                if bytes[end] == quote {
+                    break;
+                }
+                if bytes[end] == b'\\' && end + 1 < bytes.len() {
+                    end += 2;
+                    continue;
+                }
+            } else if bytes[end].is_ascii_whitespace()
+                || matches!(bytes[end], b',' | b']' | b'}' | b'&' | b'#' | b'"' | b'\'')
+            {
+                break;
+            }
+            end += 1;
+        }
+        if end > value_start && &text[value_start..end] != REDACTED {
+            output.push_str(&text[copied..value_start]);
+            output.push_str(REDACTED);
+            copied = end;
+            count += 1;
+        }
+        cursor = end.max(cursor);
+    }
+    output.push_str(&text[copied..]);
+    (output, count)
 }
 
 fn redact_pem_blocks(text: &str) -> (String, usize) {
@@ -387,7 +557,9 @@ fn redact_bearer_tokens(text: &str) -> (String, usize) {
                 .unwrap_or(after_index);
             let value_end = text[value_start..]
                 .char_indices()
-                .find(|(_, ch)| ch.is_ascii_whitespace())
+                .find(|(_, ch)| {
+                    ch.is_ascii_whitespace() || matches!(ch, '"' | '\'' | ',' | ']' | '}')
+                })
                 .map(|(index, _)| value_start + index)
                 .unwrap_or(text.len());
             output.push_str(&text[offset..abs]);
@@ -414,7 +586,7 @@ fn redact_jwt_tokens(text: &str) -> (String, usize) {
     let mut offset = 0;
     while let Some(rel) = output[offset..].find("eyJ") {
         let start = offset + rel;
-        let mut end = start + 3;
+        let mut end = start;
         for ch in output[start..].chars() {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
                 end += ch.len_utf8();
@@ -449,10 +621,18 @@ fn redact_query_secrets(text: &str) -> (String, usize) {
             let value_start = key_start + needle.len();
             let before_ok =
                 key_start == 0 || !output.as_bytes()[key_start - 1].is_ascii_alphanumeric();
-            if before_ok && value_start < output.len() {
+            if before_ok
+                && value_start < output.len()
+                && !matches!(output.as_bytes()[value_start], b'"' | b'\'')
+            {
                 let value_end = output[value_start..]
                     .char_indices()
-                    .find(|(_, ch)| matches!(ch, '&' | '#' | ' ' | '\t' | '\r' | '\n' | '\'' | '"'))
+                    .find(|(_, ch)| {
+                        matches!(
+                            ch,
+                            '&' | '#' | ' ' | '\t' | '\r' | '\n' | '\'' | '"' | ',' | ']' | '}'
+                        )
+                    })
                     .map(|(index, _)| value_start + index)
                     .unwrap_or(output.len());
                 output.replace_range(value_start..value_end, REDACTED);
@@ -477,10 +657,12 @@ fn redact_assignments(text: &str) -> (String, usize) {
         while let Some(rel) = output[offset..].to_ascii_lowercase().find(key) {
             let key_start = offset + rel;
             let key_end = key_start + key.len();
-            let before_ok =
-                key_start == 0 || !output.as_bytes()[key_start - 1].is_ascii_alphanumeric();
-            let after_ok =
-                key_end >= output.len() || !output.as_bytes()[key_end].is_ascii_alphanumeric();
+            let before_ok = key_start == 0
+                || !(output.as_bytes()[key_start - 1].is_ascii_alphanumeric()
+                    || output.as_bytes()[key_start - 1] == b'_');
+            let after_ok = key_end >= output.len()
+                || !(output.as_bytes()[key_end].is_ascii_alphanumeric()
+                    || output.as_bytes()[key_end] == b'_');
             if !before_ok || !after_ok {
                 offset = key_end;
                 if offset >= output.len() {
@@ -520,21 +702,30 @@ fn redact_assignments(text: &str) -> (String, usize) {
                 continue;
             }
             let first = output[value_start..].chars().next().unwrap();
-            let value_end = if first == '"' || first == '\'' {
+            let (replace_start, value_end) = if first == '"' || first == '\'' {
                 let close = output[value_start + first.len_utf8()..]
                     .find(first)
-                    .map(|index| value_start + first.len_utf8() + index + first.len_utf8());
-                close.unwrap_or(output.len())
+                    .map(|index| value_start + first.len_utf8() + index);
+                (
+                    value_start + first.len_utf8(),
+                    close.unwrap_or(output.len()),
+                )
             } else {
-                output[value_start..]
-                    .char_indices()
-                    .find(|(_, ch)| ch.is_ascii_whitespace() || matches!(ch, ',' | ']' | '}' | '#'))
-                    .map(|(index, _)| value_start + index)
-                    .unwrap_or(output.len())
+                (
+                    value_start,
+                    output[value_start..]
+                        .char_indices()
+                        .find(|(_, ch)| {
+                            ch.is_ascii_whitespace()
+                                || matches!(ch, ',' | ']' | '}' | '#' | '"' | '\'')
+                        })
+                        .map(|(index, _)| value_start + index)
+                        .unwrap_or(output.len()),
+                )
             };
-            output.replace_range(value_start..value_end, REDACTED);
+            output.replace_range(replace_start..value_end, REDACTED);
             count += 1;
-            offset = value_start + REDACTED.len();
+            offset = replace_start + REDACTED.len();
             if offset >= output.len() {
                 break;
             }
@@ -568,11 +759,28 @@ fn next_host(text: &str) -> Option<(usize, usize)> {
         if ch == '[' {
             if let Some(close) = text[start..].find(']') {
                 let end = start + close + 1;
-                if start + 1 < end - 1 {
+                if text[start + 1..end - 1]
+                    .parse::<std::net::Ipv6Addr>()
+                    .is_ok()
+                {
                     return Some((start, end));
                 }
             }
             continue;
+        }
+        if ch.is_ascii_hexdigit() || ch == ':' {
+            let end = text[start..]
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_hexdigit() || *c == ':' || *c == '.'))
+                .map(|(index, _)| start + index)
+                .unwrap_or(text.len());
+            let candidate = &text[start..end];
+            if candidate.bytes().filter(|byte| *byte == b':').count() >= 2
+                && candidate.parse::<std::net::Ipv6Addr>().is_ok()
+                && (start == 0 || !text.as_bytes()[start - 1].is_ascii_alphanumeric())
+            {
+                return Some((start, end));
+            }
         }
         if ch.is_ascii_digit() {
             let mut end = start;
@@ -587,7 +795,7 @@ fn next_host(text: &str) -> Option<(usize, usize)> {
                     break;
                 }
             }
-            if dots == 3 {
+            if dots == 3 && text[start..end].parse::<std::net::Ipv4Addr>().is_ok() {
                 return Some((start, end));
             }
             continue;
@@ -601,7 +809,17 @@ fn next_host(text: &str) -> Option<(usize, usize)> {
             }
         }
         let candidate = &text[start..end];
-        if candidate.contains('.') && candidate.len() >= 4 {
+        let extension = candidate.rsplit('.').next().unwrap_or("");
+        let known_files = ["toml", "log", "json", "yaml", "yml", "txt", "zip", "conf"];
+        if candidate.contains('.')
+            && extension.len() >= 2
+            && extension.chars().all(|c| c.is_ascii_alphabetic())
+            && !known_files.contains(&extension.to_ascii_lowercase().as_str())
+            && !candidate.starts_with('.')
+            && !candidate.ends_with('.')
+            && (start == 0 || !text.as_bytes()[start - 1].is_ascii_alphanumeric())
+            && (start == 0 || text.as_bytes()[start - 1] != b'/' || text[..start].ends_with("://"))
+        {
             return Some((start, end));
         }
     }
@@ -631,6 +849,8 @@ mod tests {
         assert!(output.contains(REDACTED));
         assert_eq!(count, 1);
         assert!(output.contains("serverAddr = \"1.2.3.4\""));
+        let value: toml::Value = toml::from_str(&output).unwrap();
+        assert_eq!(value["auth"]["token"].as_str(), Some(REDACTED));
     }
 
     #[test]
@@ -676,6 +896,38 @@ mod tests {
         assert!(!output.contains("frps.example.com"));
         assert!(count >= 2);
         assert!(output.contains("<sha256:"));
+    }
+
+    #[test]
+    fn strict_mode_keeps_filenames_and_versions() {
+        let (output, _) = context(true).redact_text(
+            "config.toml main.log manifest.json v2.1.1 example.com 1.2.3.4 2001:db8::42",
+        );
+        for value in ["config.toml", "main.log", "manifest.json", "v2.1.1"] {
+            assert!(output.contains(value), "{output}");
+        }
+        assert!(!output.contains("example.com"));
+        assert!(!output.contains("1.2.3.4"));
+        assert!(!output.contains("2001:db8::42"));
+    }
+
+    #[test]
+    fn redacts_key_variants() {
+        let input = "secret_key=one client_secret=two access_token=three refresh_token=four private_key=five passphrase=six";
+        let (output, _) = context(false).redact_text(input);
+        for secret in ["one", "two", "three", "four", "five", "six"] {
+            assert!(!output.contains(secret), "{output}");
+        }
+    }
+
+    #[test]
+    fn redacts_camel_case_keys_and_entire_cookie_headers() {
+        let (output, _) = context(false).redact_text(
+            "customClientSecret=sampleOne\nCookie: first=sampleTwo; second=sampleThree\n",
+        );
+        for secret in ["sampleOne", "sampleTwo", "sampleThree"] {
+            assert!(!output.contains(secret), "{output}");
+        }
     }
 
     #[test]

@@ -15,7 +15,13 @@ struct TempDir {
 impl TempDir {
     fn new() -> Result<Self, String> {
         let path = std::env::temp_dir().join(format!("frpc-diagnostics-{}", Uuid::new_v4()));
-        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|e| e.to_string())?;
         Ok(Self { path })
     }
 
@@ -69,12 +75,12 @@ pub fn create_zip(
     let staging = temp.path();
 
     write_staging_files(staging, &collected)?;
-    let final_scan_count = final_scan(staging, &collected)?;
+    let (final_scan_count, skipped) = final_scan(staging, &collected)?;
     collected.redacted_fields += final_scan_count;
 
     let mut plan = build_plan(staging)?;
     apply_size_limits(&mut plan);
-    write_manifest(staging, &collected, request, &plan)?;
+    write_manifest(staging, &collected, request, &plan, &skipped)?;
     let manifest_entry = ZipEntryPlan {
         zip_path: "manifest.json".to_string(),
         fs_path: staging.join("manifest.json"),
@@ -92,6 +98,10 @@ pub fn create_zip(
             return Err(e);
         }
     };
+    if size_bytes > MAX_TOTAL_BYTES as u64 {
+        let _ = fs::remove_file(&zip_path);
+        return Err("Report exceeds total size limit".to_string());
+    }
     let counts = ExportCounts {
         instances: collected.instances.len(),
         log_files: plan
@@ -156,18 +166,24 @@ fn write_staging_files(staging: &Path, collected: &CollectedExport) -> Result<()
             })
         }).collect::<Vec<_>>()
     });
+    let (runtime_value, _) = collected.redactor.redact_value(&runtime_value);
     write_pretty(staging, "app/runtime.json", &runtime_value)?;
 
     for instance in &collected.instances {
         let relative = format!("instances/{}/config.toml", instance.id);
-        write_text(staging, &relative, &instance.config_toml)?;
+        let (config, _) = collected.redactor.redact_toml(&instance.config_toml)?;
+        write_text(staging, &relative, &config)?;
     }
 
     let plugins_value = serde_json::to_value(&collected.plugins).map_err(|e| e.to_string())?;
+    let (plugins_value, _) = collected.redactor.redact_value(&plugins_value);
     write_pretty(staging, "plugins.json", &plugins_value)?;
 
     for log in &collected.logs {
-        write_bytes(staging, &log.zip_path, &log.content)?;
+        let (text, _) = collected
+            .redactor
+            .redact_text(&String::from_utf8_lossy(&log.content));
+        write_bytes(staging, &log.zip_path, text.as_bytes())?;
     }
     Ok(())
 }
@@ -190,8 +206,9 @@ fn write_bytes(staging: &Path, relative: &str, bytes: &[u8]) -> Result<(), Strin
     fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
-fn final_scan(staging: &Path, collected: &CollectedExport) -> Result<usize, String> {
+fn final_scan(staging: &Path, collected: &CollectedExport) -> Result<(usize, Vec<String>), String> {
     let mut count = 0;
+    let mut skipped = Vec::new();
     let mut paths = Vec::new();
     paths.push(staging.join("app/runtime.json"));
     paths.push(staging.join("plugins.json"));
@@ -204,18 +221,46 @@ fn final_scan(staging: &Path, collected: &CollectedExport) -> Result<usize, Stri
     for path in paths {
         let bytes = fs::read(&path).map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&bytes);
-        let (redacted, added) = collected.redactor.redact_text(&text);
+        let is_json = path.extension().is_some_and(|ext| ext == "json");
+        let is_toml = path.extension().is_some_and(|ext| ext == "toml");
+        let scanned = if is_json {
+            serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|value| {
+                    let (value, added) = collected.redactor.redact_value(&value);
+                    serde_json::to_string_pretty(&value)
+                        .ok()
+                        .map(|text| (text, added))
+                })
+        } else if is_toml {
+            collected.redactor.redact_toml(&text).ok()
+        } else {
+            let (text, added) = collected.redactor.redact_text(&text);
+            Some((text, added))
+        };
+        let Some((redacted, added)) = scanned else {
+            skipped.push(
+                path.strip_prefix(staging)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+            continue;
+        };
         count += added;
         if added > 0 {
             fs::write(path, redacted.as_bytes()).map_err(|e| e.to_string())?;
         }
     }
-    Ok(count)
+    Ok((count, skipped))
 }
 
 fn build_plan(staging: &Path) -> Result<Vec<ZipEntryPlan>, String> {
     let mut plan = Vec::new();
-    push_file(&mut plan, staging, "app/runtime.json".to_string(), false)?;
+    if staging.join("app/runtime.json").exists() {
+        push_file(&mut plan, staging, "app/runtime.json".to_string(), false)?;
+    }
     let instances_dir = staging.join("instances");
     let mut instance_files = list_relative_files(&instances_dir)?;
     instance_files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -227,7 +272,9 @@ fn build_plan(staging: &Path) -> Result<Vec<ZipEntryPlan>, String> {
             keep_tail: false,
         });
     }
-    push_file(&mut plan, staging, "plugins.json".to_string(), false)?;
+    if staging.join("plugins.json").exists() {
+        push_file(&mut plan, staging, "plugins.json".to_string(), false)?;
+    }
     let logs_dir = staging.join("logs");
     let mut log_files = list_relative_files(&logs_dir)?;
     log_files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -287,10 +334,14 @@ fn walk_dir(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) -> Resu
 }
 
 fn apply_size_limits(plan: &mut [ZipEntryPlan]) {
-    let mut remaining = MAX_TOTAL_BYTES;
+    let mut remaining = MAX_TOTAL_BYTES - 1024 * 1024;
     for entry in plan {
         let original = entry.original_bytes();
-        let mut keep = original.min(MAX_FILE_BYTES);
+        let mut keep = if !entry.keep_tail && (original > MAX_FILE_BYTES || original > remaining) {
+            0
+        } else {
+            original.min(MAX_FILE_BYTES)
+        };
         if keep > remaining {
             keep = remaining;
         }
@@ -304,6 +355,7 @@ fn write_manifest(
     collected: &CollectedExport,
     request: &ExportRequest,
     plan: &[ZipEntryPlan],
+    skipped: &[String],
 ) -> Result<(), String> {
     let mut truncated = Vec::new();
     for entry in plan {
@@ -329,6 +381,10 @@ fn write_manifest(
         "generatedAt": collected.generated_at,
         "logRange": request.log_range,
         "strictPrivacy": request.strict_privacy,
+        "skipped": skipped,
+        "logRangeApplied": collected.logs.iter().all(|log| log.log_range_applied),
+        "logRanges": collected.logs.iter().map(|log| serde_json::json!({"file": log.zip_path, "logRangeApplied": log.log_range_applied})).collect::<Vec<_>>(),
+        "omitted": plan.iter().filter(|entry| !entry.keep_tail && entry.keep_bytes == 0 && entry.original_bytes() > 0).map(|entry| serde_json::json!({"file": entry.zip_path, "reason": "sizeLimit"})).collect::<Vec<_>>(),
         "privacy": {
             "username": collected.system.username,
             "homeDir": collected.system.home_dir,
@@ -350,7 +406,11 @@ fn write_manifest(
         }).collect::<Vec<_>>(),
         "truncated": truncated
     });
+    let (manifest, _) = collected.redactor.redact_value(&manifest);
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("Manifest exceeds size limit".to_string());
+    }
     fs::write(staging.join("manifest.json"), bytes).map_err(|e| e.to_string())
 }
 
@@ -361,6 +421,9 @@ fn write_zip(zip_path: &Path, plan: &[ZipEntryPlan]) -> Result<(String, u64), St
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(0o644);
     for entry in plan {
+        if !entry.keep_tail && entry.keep_bytes == 0 && entry.original_bytes() > 0 {
+            continue;
+        }
         let bytes = fs::read(&entry.fs_path).map_err(|e| e.to_string())?;
         let keep = entry.keep_bytes.min(bytes.len());
         zip.start_file(&entry.zip_path, options)
@@ -399,6 +462,64 @@ mod tests {
     }
 
     #[test]
+    fn structured_files_are_omitted_and_logs_are_truncated() {
+        let temp = TempDir::new().unwrap();
+        let config = temp.path().join("large.toml");
+        let log = temp.path().join("large.log");
+        fs::File::create(&config)
+            .unwrap()
+            .set_len((MAX_FILE_BYTES + 1) as u64)
+            .unwrap();
+        fs::File::create(&log)
+            .unwrap()
+            .set_len((MAX_FILE_BYTES + 1) as u64)
+            .unwrap();
+        let mut plan = vec![
+            ZipEntryPlan {
+                zip_path: "instances/1/config.toml".into(),
+                fs_path: config,
+                keep_bytes: 0,
+                keep_tail: false,
+            },
+            ZipEntryPlan {
+                zip_path: "logs/main.log".into(),
+                fs_path: log,
+                keep_bytes: 0,
+                keep_tail: true,
+            },
+        ];
+        apply_size_limits(&mut plan);
+        assert_eq!(plan[0].keep_bytes, 0);
+        assert_eq!(plan[1].keep_bytes, MAX_FILE_BYTES);
+        let mut many_logs = vec![plan[1].clone(); 6];
+        apply_size_limits(&mut many_logs);
+        assert!(
+            many_logs
+                .iter()
+                .map(|entry| entry.keep_bytes)
+                .sum::<usize>()
+                < MAX_TOTAL_BYTES
+        );
+        assert!(many_logs
+            .iter()
+            .any(|entry| entry.keep_bytes < MAX_FILE_BYTES));
+        let temp_path = temp.path().to_owned();
+        drop(temp);
+        assert!(!temp_path.exists());
+    }
+
+    #[test]
+    fn temporary_directory_is_removed_after_failure() {
+        let temp_path;
+        {
+            let temp = TempDir::new().unwrap();
+            temp_path = temp.path().to_owned();
+            assert!(write_bytes(temp.path(), "../unsafe", b"sample").is_err());
+        }
+        assert!(!temp_path.exists());
+    }
+
+    #[test]
     fn zip_contains_no_real_secrets_and_a_complete_manifest() {
         let root = std::env::temp_dir().join(format!("frpc_diag_e2e_{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -426,7 +547,7 @@ mod tests {
             },
             instances: vec![InstanceConfig {
                 id: "1".to_string(),
-                name: "Default".to_string(),
+                name: "Bearer dummy-json-credential".to_string(),
                 provider: "frpc".to_string(),
                 config_toml: format!(
                     "serverAddr = \"127.0.0.1\"\n[auth]\nmethod = \"token\"\ntoken = \"{}\"\n",
@@ -439,11 +560,12 @@ mod tests {
             logs: vec![LogFile {
                 zip_path: "logs/app/main.log".to_string(),
                 content: format!(
-                    "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.sig\nlogin https://user:password@example.com\ntoken={}\n",
+                    "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.sig\nlogin https://user:password@example.com\ntoken={}\nsecret_key=dummy-key-value\n-----BEGIN PRIVATE KEY-----\ndummy-pem-value\n-----END PRIVATE KEY-----\n/home/alice/path alice-laptop",
                     fixture_secret
                 )
                 .into_bytes(),
                 original_bytes: 120,
+                log_range_applied: true,
             }],
             plugins: vec![PluginInfo {
                 name: "web".to_string(),
@@ -460,6 +582,7 @@ mod tests {
             downloads_dir: root.join("downloads"),
         };
 
+        let mut oversized = collected.clone();
         let result = create_zip(collected, &request(root.clone()), &paths).unwrap();
         assert_eq!(result.counts.instances, 1);
         assert_eq!(result.counts.log_files, 1);
@@ -471,12 +594,33 @@ mod tests {
         let mut all_text = String::new();
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().to_string();
+            assert!(entry.size() <= MAX_FILE_BYTES as u64);
             let mut text = String::new();
             std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+            if name.ends_with(".json") {
+                serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            }
+            if name.ends_with(".toml") {
+                let value: toml::Value = toml::from_str(&text).unwrap();
+                assert_eq!(
+                    value["auth"]["token"].as_str(),
+                    Some(super::super::redact::REDACTED)
+                );
+            }
             all_text.push_str(&text);
             all_text.push('\n');
         }
         assert!(!all_text.contains(fixture_secret));
+        for value in [
+            "dummy-json-credential",
+            "dummy-key-value",
+            "dummy-pem-value",
+            "/home/alice",
+            "alice-laptop",
+        ] {
+            assert!(!all_text.contains(value));
+        }
         assert!(!all_text.contains("eyJ"));
         assert!(!all_text.contains("password@example.com"));
 
@@ -487,6 +631,27 @@ mod tests {
         assert_eq!(manifest["counts"]["logFiles"], 1);
         assert!(manifest["counts"]["redactedFields"].as_i64().unwrap() > 0);
         assert!(manifest["truncated"].is_array());
+        assert!(result.size_bytes <= MAX_TOTAL_BYTES as u64);
+
+        oversized.instances[0].config_toml =
+            format!("data = \"{}\"\n", "x".repeat(MAX_FILE_BYTES + 1));
+        oversized.logs[0].content = vec![b'x'; MAX_FILE_BYTES + 1];
+        let large_result = create_zip(oversized, &request(root.clone()), &paths).unwrap();
+        let mut large_archive =
+            zip::ZipArchive::new(fs::File::open(&large_result.file_path).unwrap()).unwrap();
+        assert!(large_archive.by_name("instances/1/config.toml").is_err());
+        assert_eq!(
+            large_archive.by_name("logs/app/main.log").unwrap().size(),
+            MAX_FILE_BYTES as u64
+        );
+        let large_manifest: serde_json::Value =
+            serde_json::from_reader(large_archive.by_name("manifest.json").unwrap()).unwrap();
+        assert!(large_manifest["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["file"] == "instances/1/config.toml"));
+        assert!(large_result.size_bytes <= MAX_TOTAL_BYTES as u64);
 
         fs::remove_dir_all(&root).unwrap();
     }
