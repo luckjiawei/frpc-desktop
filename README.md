@@ -96,6 +96,7 @@ winget upgrade --id luckjiawei.frp-desktop --exact --source winget
 - [x] Run multiple frpc instances (different frps servers) at the same time
 - [x] Cloudflare Tunnel (cloudflared) instances alongside frpc
 - [x] In-app automatic updates
+- [x] Diagnostic report export with strict-by-default redaction
 
 ## Development
 
@@ -108,20 +109,6 @@ npm run tauri:build  # build installers for the current platform
 ```
 
 Release builds also create signed updater artifacts. Set `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one) before `tauri:build`; development mode does not need it.
-
-## Discovery
-
-Open **Discovery** to automatically run one bounded discovery round on the selected network interface, even before creating an frpc instance. Devices and services are collected from mDNS/DNS-SD, SSDP announcements and the system neighbor cache. TCP checks only connect and close: announced ports are checked first, followed by common ports on discovered candidates. The app does not visit device URLs, traverse every subnet address, scan all ports, or scan public networks. Results stay in memory and scanning stops when you leave the page.
-
-You can stop, rediscover, switch interfaces, search and filter the device list. Announcement and neighbor-cache evidence are shown separately from TCP connection results. Firewalls, sleep, client isolation and multicast filtering can hide devices; an empty result does not mean the network has no services. Each round is limited to 15 seconds, 64 candidate addresses and 512 TCP attempts, with at most 16 concurrent connections and 32 attempts per second. Virtual interfaces require explicit selection. IPv6 results are displayed, but creating a proxy from them is disabled pending end-to-end validation.
-
-Under **More options** you can enter extra private IPv4 ranges (up to four, prefix /16 or narrower) for networks the selected interface can route to. They are probed through that interface on the same common ports. With extra ranges configured a round runs for up to 45 seconds and checks at most 256 extra addresses; public ranges and IPv6 ranges are rejected.
-
-Choose **Create proxy** on a service and select an frpc instance. Its actual LAN address and port open in a new proxy draft; confirm the remote port or domain and save explicitly. Discovery never saves or starts a proxy automatically. The former local-port picker has been removed; manual target address and port entry remains available in Proxy Management.
-
-## Resource usage
-
-The sidebar reports the combined CPU and resident memory of Frpc-Desktop and its descendant processes, including frpc and cloudflared instances started by the app. Values refresh every three seconds. CPU usage is normalized to total machine capacity (0–100%); memory is the sum of process resident memory, so shared pages may be counted more than once. On macOS, WebKit helper processes hosted by system services are outside this process tree and are not included.
 
 ## Common Issues
 
@@ -145,6 +132,7 @@ Run command: `sudo xattr -cr Frpc-Desktop.app`
 
 ## Milestones
 
+- 2026-12-15: Released v2.2.0 Diagnostic report export with strict privacy redaction, live log streaming, and a transport defaults fix for new instances
 - 2026-12-08: Released v2.1.1 Wire protocol v2 option with frpc version guidance, and tray tunnel actions disabled while the app is locked
 - 2026-12-08: Released v2.1.0 In-app auto-updates, LAN device and service discovery, app lock, OIDC login, Traditional Chinese and Windows build fixes
 - 2026-11-17: Released v2.0.3 Custom metadata editor with `[metadatas]` import and export round-trip, exported config attribution, heartbeat import validation and more accurate unsaved-change warnings
