@@ -211,10 +211,12 @@ impl ConfigGenerator {
             "tcpMuxKeepaliveInterval = {}\n",
             server.transport.tcp_mux_keepalive_interval
         ));
-        toml.push_str(&format!(
-            "protocol = \"{}\"\n",
-            toml_escape(&server.transport.protocol)
-        ));
+        if !server.transport.protocol.is_empty() {
+            toml.push_str(&format!(
+                "protocol = \"{}\"\n",
+                toml_escape(&server.transport.protocol)
+            ));
+        }
         // frpc's default is `v1`, and older frpc builds reject the unknown
         // field, so emit it only when a non-default protocol was selected.
         if !server.transport.wire_protocol.is_empty() && server.transport.wire_protocol != "v1" {
@@ -539,5 +541,22 @@ impl ConfigGenerator {
         }
 
         toml
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::server_repo::ServerRepository;
+
+    /// An empty `protocol` is frpc's default (`tcp`); writing `protocol = ""`
+    /// would put a value frpc never produced into the generated file.
+    #[test]
+    fn empty_transport_protocol_is_omitted() {
+        let mut server = ServerRepository::create_default_server();
+        server.transport.protocol = String::new();
+        let toml = ConfigGenerator::gen_toml_config(&server, &[], Path::new("/tmp/frpc.log"));
+        assert!(!toml.contains("protocol = "), "{}", toml);
+        assert!(toml.contains("tcpMux = true"), "{}", toml);
     }
 }

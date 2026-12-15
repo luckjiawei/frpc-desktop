@@ -181,7 +181,7 @@ flowchart LR
 | `auth_json` | TEXT | NOT NULL；合法 JSON 对象 | `auth` 完整对象 |
 | `log_json` | TEXT | NOT NULL；合法 JSON 对象 | `log` 完整对象 |
 | `web_server_json` | TEXT | NOT NULL；合法 JSON 对象 | `webServer` 完整对象 |
-| `transport_json` | TEXT | NOT NULL；合法 JSON 对象 | `transport` 完整对象，包含 `tls` 子对象 |
+| `transport_json` | TEXT | NOT NULL；合法 JSON 对象 | `transport` 完整对象，包含 `tls` 子对象和 frpc 默认值（`tcpMux = true`、`tcpMuxKeepaliveInterval = 30`、`protocol = 'tcp'`，见第 13 节） |
 | `custom_frpc_path` | TEXT | NOT NULL DEFAULT `''` | `customFrpcPath`，自定义/自动检测的二进制路径 |
 
 `auth_json`、`web_server_json` 和 `transport_json` 中可能包含 token、密码、证书路径或代理地址，不得将完整 JSON 输出到普通日志或错误上报中。
@@ -422,6 +422,7 @@ flowchart LR
 - **migration 历史**：`t_frpcd_schema_migrations` 的版本号沿用 Electron，新迁移只能追加编号。Electron 1.2.7 只发布了 001，记录名为 `initial_schema`（不带编号前缀），002、003 由 Tauri 补齐；Rust 迁移器只按版本号判断，不校验名称；
 - **JSON 字段名**：JSON 列沿用 Electron/前端字段名，非标准 camelCase 的字段需在 Rust 中显式 `serde(rename)`，例如 `proxyURL`、`connectServerLocalIP`、`disableCustomTLSFirstByte`；
 - **JSON 容错**：JSON 列通过 `from_json_lenient` 解码，`null` 回退为字段默认值，单个不兼容字段只丢弃该字段，不得整体重置对象；
+- **transport 默认值**：`TransportConfig` 不得 `#[derive(Default)]`，因为 `#[serde(default = ...)]` 只在反序列化时生效，derive 出的 `Default` 会把 `tcpMux` 写成 `false`（详见第 13 节）；
 - **frpc 二进制**：Electron 下载的版本以 `md5("frpc")`（Windows 加 `.exe`）命名，`VersionManager::resolve_frpc_binary` 必须同时识别新旧文件名，避免误删版本记录；
 - **新手引导**：完成状态保存在 `t_frpcd_app_config` 的 `onboarding/guide_completed`（不受“重置全部配置”影响）。旧版保存在 webview localStorage，升级后无法读取，因此已有安装（迁移 001 已存在或刚导入 NeDB）启动时自动标记为已完成；
 - **NeDB**：<= 1.2.6 用户的 NeDB 文件按第 6 节导入，成功后改名为 `*.migrated-<时间>.bak` 保留。
@@ -507,3 +508,37 @@ t_frpcd_tunnels（通用：名称、provider、自动启动、排序）
 ### 12.3 回退兼容
 
 - 迁移后降级到不认识 005 的版本：旧版本不读取 cloudflared 明细表和 `t_frpcd_versions.provider`，frpc 数据不受影响；但实例列表会出现 provider 为 `cloudflared` 的行，旧版本按 frpc 处理会为其补建 `t_frpcd_servers` 行。降级前应删除 Cloudflare Tunnel 实例。
+
+## 13. 迁移 006：transport 默认值修复
+
+迁移 006（`006_transport_defaults.sql`）是纯数据迁移，由 `DbManager::init` 直接 `execute_batch`，不重建表。
+
+### 13.1 背景
+
+`TransportConfig` 曾 `#[derive(Default)]`。`#[serde(default = "default_true")]` 只在反序列化时生效，derive 出的 `Default` 给出的是 `bool::default()`（`false`）、`0` 和 `""`。因此 `ServerRepository::create_default_server()` 为新建实例写入的 `transport_json` 是：
+
+```json
+{"dialServerTimeout":0,"dialServerKeepalive":0,"poolCount":0,"tcpMux":false,
+ "tcpMuxKeepaliveInterval":0,"protocol":"","wireProtocol":"", ...}
+```
+
+frpc 随后按此生成 `tcpMux = false`，而 frps 的 `transport.tcpMux` 默认是 `true`：服务端把每条入站连接按 yamux 帧解析，客户端发的却是原始 frp 协议，连接被立刻关闭，frpc 日志表现是 `try to connect to server` 之后约 70ms 就 EOF，很容易误判为网络或 token 问题。单实例时代迁移过来的实例走的是导入路径（缺省 `tcpMux = true`），所以只有“多实例之后新建”的实例会失败。
+
+### 13.2 修复内容
+
+1. `TransportConfig` 改为手写 `impl Default`，取值与 frpc 一致：`dialServerTimeout = 10`、`dialServerKeepalive = 7200`、`poolCount = 0`、`tcpMux = true`、`tcpMuxKeepaliveInterval = 30`、`protocol = 'tcp'`、`wireProtocol = ''`（frpc 默认 `v1`，不写入生成的 TOML）；
+2. `config_gen` 在 `protocol` 为空时不再输出 `protocol = ""`；
+3. 迁移 006 只重写“坏指纹”行，条件为：`tcpMux = false` **且** `tcpMuxKeepaliveInterval` 缺失/为 `0` **且** `protocol` 为空。命中时写入 `tcpMux = true`、`tcpMuxKeepaliveInterval = 30`、`protocol = 'tcp'`，并在 `dialServerTimeout`/`dialServerKeepalive` 为 `0`/缺失时补 `10`/`7200`；已有非零值保留。
+
+用户主动关闭 TCP 多路复用的实例不符合上述指纹（关闭开关不会清空被隐藏的保活间隔，`protocol` 仍为 `tcp`），因此不会被改写。迁移不改变其他列，也不触碰 `t_frpcd_tunnels`。
+
+### 13.3 回归测试
+
+- `db::tests::new_tunnel_stores_frpc_transport_defaults`：`tunnel/create` 后的 `transport_json` 与生成 TOML 都必须是 `tcpMux = true`；
+- `db::tests::migration_006_repairs_only_broken_transport_defaults`：坏行被修复、主动关闭行保持不变、手改过 `dialServerTimeout` 的行只补缺失字段；
+- `config_gen::tests::empty_transport_protocol_is_omitted`：空 `protocol` 不落盘；
+- `db::tests::opens_electron_v1_2_7_database_without_data_loss` 断言迁移记录数随版本递增（当前为 6）。
+
+### 13.4 回退兼容
+
+迁移只改 `transport_json` 中的上述字段，旧版本读取后行为一致；降级到不理解 006 的版本不会再次破坏配置（默认值本身合法）。若需回退，客户端把某个实例的“TCP 复用”重新关闭即可。
