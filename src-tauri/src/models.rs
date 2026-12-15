@@ -319,7 +319,14 @@ pub struct TransportTlsConfig {
     pub disable_custom_tls_first_byte: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// frpc's own `[transport]` defaults. The struct must not derive `Default`:
+/// `#[serde(default = ...)]` only applies while deserializing, so a derived
+/// `Default` would hand `false`/`0`/`""` to `create_default_server()` and to
+/// `from_json_lenient` for unreadable columns. A `tcpMux = false` written that
+/// way breaks every connection to an frps that keeps its default
+/// `transport.tcpMux = true` (the client sends the raw protocol, the server
+/// parses yamux frames and drops the connection: EOF right after connect).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportConfig {
     #[serde(default = "default_dial_timeout")]
@@ -369,6 +376,25 @@ fn default_true() -> bool {
 }
 fn default_protocol() -> String {
     "tcp".to_string()
+}
+
+impl Default for TransportConfig {
+    fn default() -> Self {
+        Self {
+            dial_server_timeout: default_dial_timeout(),
+            dial_server_keepalive: default_dial_keepalive(),
+            pool_count: 0,
+            tcp_mux: default_true(),
+            tcp_mux_keepalive_interval: default_mux_interval(),
+            protocol: default_protocol(),
+            wire_protocol: String::new(),
+            connect_server_local_ip: String::new(),
+            proxy_url: String::new(),
+            tls: TransportTlsConfig::default(),
+            heartbeat_interval: 0,
+            heartbeat_timeout: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

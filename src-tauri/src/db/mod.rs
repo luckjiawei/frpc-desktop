@@ -21,6 +21,7 @@ pub const MIGRATION_002: &str = include_str!("../../migrations/002_tls2raw_plugi
 pub const MIGRATION_003: &str = include_str!("../../migrations/003_custom_frpc_path.sql");
 pub const MIGRATION_004: &str = include_str!("../../migrations/004_multi_tunnel.sql");
 pub const MIGRATION_005: &str = include_str!("../../migrations/005_cloudflared_tunnel.sql");
+pub const MIGRATION_006: &str = include_str!("../../migrations/006_transport_defaults.sql");
 
 /// Decode a JSON column without discarding the whole object when one field
 /// has an unexpected shape (e.g. `null` or a value written by Electron 1.x).
@@ -142,6 +143,14 @@ impl DbManager {
                 5,
                 "005_cloudflared_tunnel",
                 MIGRATION_005,
+            )?;
+        }
+
+        if !applied_versions.contains(&6) {
+            conn.execute_batch(MIGRATION_006)?;
+            conn.execute(
+                "INSERT INTO t_frpcd_schema_migrations (version, name, applied_at) VALUES (6, '006_transport_defaults', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                [],
             )?;
         }
 
@@ -344,7 +353,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(applied, 5);
+        assert_eq!(applied, 6);
 
         // Migration 004 turned the single server into the default tunnel and
         // kept the proxy attached to it.
@@ -845,5 +854,123 @@ mod tests {
         assert_eq!(transport.protocol, "kcp");
         assert!(transport.tls.enable);
         assert_eq!(transport.pool_count, 0);
+    }
+
+    /// Issue #171: instances created through `tunnel/create` stored a derived
+    /// `TransportConfig::default()`, so they generated `tcpMux = false` and
+    /// every connection to an frps that keeps its default `transport.tcpMux =
+    /// true` was dropped with EOF.
+    #[test]
+    fn new_tunnel_stores_frpc_transport_defaults() {
+        let dir = std::env::temp_dir().join(format!("frpc_new_tunnel_{}", uuid::Uuid::new_v4()));
+        let db = DbManager::init(&dir).unwrap();
+        let mut conn = db.conn();
+
+        let tunnel = TunnelRepository::create(&mut conn, "Second", "frpc").unwrap();
+        let server = ServerRepository::get_server_config(&conn, &tunnel.id).unwrap();
+        assert!(server.transport.tcp_mux);
+        assert_eq!(server.transport.tcp_mux_keepalive_interval, 30);
+        assert_eq!(server.transport.protocol, "tcp");
+        assert_eq!(server.transport.dial_server_timeout, 10);
+        assert_eq!(server.transport.dial_server_keepalive, 7200);
+
+        let stored: String = conn
+            .query_row(
+                "SELECT transport_json FROM t_frpcd_servers WHERE id = ?1",
+                [&tunnel.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(stored.contains("\"tcpMux\":true"), "{}", stored);
+
+        let toml = crate::config_gen::ConfigGenerator::gen_toml_config(
+            &server,
+            &[],
+            std::path::Path::new("/tmp/frpc.log"),
+        );
+        assert!(toml.contains("tcpMux = true"), "{}", toml);
+        assert!(toml.contains("tcpMuxKeepaliveInterval = 30"), "{}", toml);
+
+        drop(conn);
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Migration 006 must repair the rows written by the broken defaults and
+    /// leave a deliberately disabled TCP mux alone.
+    #[test]
+    fn migration_006_repairs_only_broken_transport_defaults() {
+        let dir = std::env::temp_dir().join(format!("frpc_mig006_{}", uuid::Uuid::new_v4()));
+        let db = DbManager::init(&dir).unwrap();
+        let mut conn = db.conn();
+
+        let broken = TunnelRepository::create(&mut conn, "Broken", "frpc").unwrap();
+        let deliberate = TunnelRepository::create(&mut conn, "Deliberate", "frpc").unwrap();
+        let partial = TunnelRepository::create(&mut conn, "Partial", "frpc").unwrap();
+
+        // Exactly what the derived Default produced before the fix.
+        conn.execute(
+            "UPDATE t_frpcd_servers SET transport_json = ?2 WHERE id = ?1",
+            [
+                broken.id.as_str(),
+                r#"{"dialServerTimeout":0,"dialServerKeepalive":0,"poolCount":0,"tcpMux":false,
+                    "tcpMuxKeepaliveInterval":0,"protocol":"","wireProtocol":"",
+                    "connectServerLocalIP":"","proxyURL":"",
+                    "tls":{"enable":true,"certFile":"","keyFile":"","trustedCaFile":"",
+                           "serverName":"","disableCustomTLSFirstByte":true},
+                    "heartbeatInterval":30,"heartbeatTimeout":90}"#,
+            ],
+        )
+        .unwrap();
+        // A user who turned TCP mux off on purpose keeps their values.
+        conn.execute(
+            "UPDATE t_frpcd_servers SET transport_json = ?2 WHERE id = ?1",
+            [
+                deliberate.id.as_str(),
+                r#"{"dialServerTimeout":10,"dialServerKeepalive":7200,"poolCount":0,
+                    "tcpMux":false,"tcpMuxKeepaliveInterval":45,"protocol":"tcp",
+                    "wireProtocol":"","connectServerLocalIP":"","proxyURL":"",
+                    "tls":{"enable":true,"certFile":"","keyFile":"","trustedCaFile":"",
+                           "serverName":"","disableCustomTLSFirstByte":true},
+                    "heartbeatInterval":30,"heartbeatTimeout":90}"#,
+            ],
+        )
+        .unwrap();
+        // Broken fingerprint except for a hand-edited dial timeout.
+        conn.execute(
+            "UPDATE t_frpcd_servers SET transport_json = ?2 WHERE id = ?1",
+            [
+                partial.id.as_str(),
+                r#"{"dialServerTimeout":25,"dialServerKeepalive":0,"poolCount":0,
+                    "tcpMux":false,"tcpMuxKeepaliveInterval":0,"protocol":"",
+                    "tls":{"enable":true}}"#,
+            ],
+        )
+        .unwrap();
+
+        conn.execute_batch(MIGRATION_006).unwrap();
+
+        let repaired = ServerRepository::get_server_config(&conn, &broken.id).unwrap();
+        assert!(repaired.transport.tcp_mux);
+        assert_eq!(repaired.transport.tcp_mux_keepalive_interval, 30);
+        assert_eq!(repaired.transport.protocol, "tcp");
+        assert_eq!(repaired.transport.dial_server_timeout, 10);
+        assert_eq!(repaired.transport.dial_server_keepalive, 7200);
+        assert!(repaired.transport.tls.enable);
+
+        let untouched = ServerRepository::get_server_config(&conn, &deliberate.id).unwrap();
+        assert!(!untouched.transport.tcp_mux);
+        assert_eq!(untouched.transport.tcp_mux_keepalive_interval, 45);
+
+        let patched = ServerRepository::get_server_config(&conn, &partial.id).unwrap();
+        assert!(patched.transport.tcp_mux);
+        assert_eq!(patched.transport.tcp_mux_keepalive_interval, 30);
+        assert_eq!(patched.transport.protocol, "tcp");
+        assert_eq!(patched.transport.dial_server_timeout, 25);
+        assert_eq!(patched.transport.dial_server_keepalive, 7200);
+
+        drop(conn);
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
