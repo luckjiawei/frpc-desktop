@@ -15,6 +15,10 @@ fn default_log_range() -> String {
     "24h".to_string()
 }
 
+fn default_strict_privacy() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
@@ -23,7 +27,7 @@ pub struct ExportRequest {
     pub instance_id: Option<String>,
     #[serde(default = "default_log_range")]
     pub log_range: String,
-    #[serde(default)]
+    #[serde(default = "default_strict_privacy")]
     pub strict_privacy: bool,
     #[serde(default)]
     pub target_dir: Option<String>,
@@ -51,6 +55,18 @@ impl ExportRequest {
             "7d" => 7 * 24,
             _ => 24,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExportRequest;
+
+    #[test]
+    fn omitted_strict_privacy_defaults_to_on() {
+        let request: ExportRequest = serde_json::from_str(r#"{"scope":"all"}"#).unwrap();
+        assert!(request.strict_privacy);
+        assert_eq!(request.log_range, "24h");
     }
 }
 

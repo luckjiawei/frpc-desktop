@@ -414,7 +414,7 @@ export default {
       },
       privacy: {
         label: "Strict privacy mode",
-        hint: "Server addresses and ports are kept by default to help diagnose connectivity. Turn this on to hash IP addresses and domain names too."
+        hint: "IP addresses and domain names are hashed by default. Turn this off to keep server addresses and ports for connectivity troubleshooting."
       },
       contents: {
         label: "What the report contains",

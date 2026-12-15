@@ -1,6 +1,8 @@
 <script lang="ts" setup>
 import Breadcrumb from "@/layout/compoenets/Breadcrumb.vue";
 
+import cloudflareLogo from "@/assets/cloudflare.svg";
+import frpLogo from "@/assets/frp.svg";
 import { useFrpcDesktopStore } from "@/store/frpcDesktop";
 import { on, send } from "@/utils/ipcUtils";
 import { useClipboard, useDebounceFn } from "@vueuse/core";
@@ -22,6 +24,18 @@ const route = useRoute();
 const provider = ref<TunnelProvider>(
   route.query.provider === "cloudflared" ? "cloudflared" : "frpc"
 );
+const providerOptions = [
+  {
+    value: "frpc" as const,
+    logo: frpLogo,
+    label: "tunnel.provider.frpc"
+  },
+  {
+    value: "cloudflared" as const,
+    logo: cloudflareLogo,
+    label: "tunnel.provider.cloudflared"
+  }
+];
 const versions = ref<Array<FrpcVersion>>([]);
 const loading = ref(1);
 const downloadPercentage = ref(0);
@@ -177,11 +191,21 @@ onUnmounted(() => {
         v-model="provider"
         :aria-label="t('download.provider.label')"
       >
-        <el-radio-button value="frpc">
-          {{ t("tunnel.provider.frpc") }}
-        </el-radio-button>
-        <el-radio-button value="cloudflared">
-          {{ t("tunnel.provider.cloudflared") }}
+        <el-radio-button
+          v-for="item in providerOptions"
+          :key="item.value"
+          :value="item.value"
+        >
+          <span class="inline-flex gap-1 items-center">
+            <span
+              class="download-provider-logo"
+              :class="`is-${item.value}`"
+              aria-hidden="true"
+            >
+              <img :src="item.logo" alt="" />
+            </span>
+            {{ t(item.label) }}
+          </span>
         </el-radio-button>
       </el-radio-group>
       <el-select
@@ -435,6 +459,32 @@ onUnmounted(() => {
 
 .download-mirror-select {
   width: 160px;
+}
+
+/* 工具切换的品牌图标：与 ProviderBadge 保持同一套底色 */
+.download-provider-logo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+
+  img {
+    display: block;
+    width: 11px;
+    height: 11px;
+    object-fit: contain;
+  }
+
+  &.is-frpc {
+    background: rgba(48, 127, 236, 0.14);
+  }
+
+  &.is-cloudflared {
+    background: rgba(244, 129, 31, 0.16);
+  }
 }
 
 .version-card {

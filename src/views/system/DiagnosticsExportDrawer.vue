@@ -20,7 +20,7 @@ const { copy } = useClipboard();
 
 const scope = ref<DiagnosticsScope>("current");
 const logRange = ref<DiagnosticsLogRange>("24h");
-const strictPrivacy = ref(false);
+const strictPrivacy = ref(true);
 const exporting = ref(false);
 const progress = ref<DiagnosticsExportProgress>({
   stage: "",
