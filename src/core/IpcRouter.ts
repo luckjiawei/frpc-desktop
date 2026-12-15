@@ -42,6 +42,22 @@ export const ipcRouters: IpcRouters = {
       path: "log/getAppLogContent",
       controller: "logController.getAppLogContent"
     },
+    watchFrpLog: {
+      path: "log/watchFrpLog",
+      controller: "logController.watchFrpLog"
+    },
+    unwatchFrpLog: {
+      path: "log/unwatchFrpLog",
+      controller: "logController.unwatchFrpLog"
+    },
+    watchAppLog: {
+      path: "log/watchAppLog",
+      controller: "logController.watchAppLog"
+    },
+    unwatchAppLog: {
+      path: "log/unwatchAppLog",
+      controller: "logController.unwatchAppLog"
+    },
     openFrpcLogFile: {
       path: "log/openFrpcLogFile",
       controller: "logController.openFrpcLogFile"
@@ -278,10 +294,14 @@ export const listeners: Listeners = {
     listenerMethod: "discovery.updated",
     channel: "discovery:updated"
   },
-  // watchFrpcLog: {
-  //   listenerMethod: "logService.watchFrpcLog",
-  //   channel: "log:watchFrpcLog"
-  // },
+  tunnelLog: {
+    listenerMethod: "logStream.tunnelLog",
+    channel: "tunnel:log"
+  },
+  appLog: {
+    listenerMethod: "logStream.appLog",
+    channel: "app:log"
+  },
   watchTunnelStatus: {
     listenerMethod: "runtimeManager.watchTunnelStatus",
     channel: "tunnel:status"

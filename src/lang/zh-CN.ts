@@ -652,8 +652,7 @@ export default {
     },
     refresh: "刷新日志",
     openFile: "打开日志文件",
-    autoRefresh: "自动刷新",
-    autoRefreshTime: "{time}秒 后自动刷新"
+    live: "实时"
   },
   about: {
     button: {

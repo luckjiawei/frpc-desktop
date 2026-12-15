@@ -472,8 +472,7 @@ export default {
     },
     refresh: "重新整理記錄",
     openFile: "開啟記錄檔案",
-    autoRefresh: "自動重新整理",
-    autoRefreshTime: "{time} 秒後自動重新整理"
+    live: "即時"
   },
   about: {
     button: {

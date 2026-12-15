@@ -1194,6 +1194,31 @@ async fn handle_ipc_send(
             let lines = SystemService::read_log_tail(&state.app_log_path, 500);
             ApiResponse::success(Value::String(lines.join("\n")))
         }
+        "log/watchFrpLog" => {
+            let tunnel_id = tunnel_id_or_return!(args);
+            let path = state.stored_tunnel_paths(&tunnel_id).log_path;
+            let snapshot = crate::log_stream::stream().watch_tunnel(&tunnel_id, &path);
+            ApiResponse::success(serde_json::json!({
+                "epoch": snapshot.epoch,
+                "content": snapshot.content,
+            }))
+        }
+        "log/unwatchFrpLog" => {
+            let tunnel_id = tunnel_id_or_return!(args);
+            crate::log_stream::stream().unwatch_tunnel(&tunnel_id);
+            ApiResponse::success_empty()
+        }
+        "log/watchAppLog" => {
+            let snapshot = crate::log_stream::stream().watch_app(&state.app_log_path);
+            ApiResponse::success(serde_json::json!({
+                "epoch": snapshot.epoch,
+                "content": snapshot.content,
+            }))
+        }
+        "log/unwatchAppLog" => {
+            crate::log_stream::stream().unwatch_app();
+            ApiResponse::success_empty()
+        }
         "log/openFrpcLogFile" => {
             let tunnel_id = tunnel_id_or_return!(args);
             let _ = SystemService::open_path(&state.stored_tunnel_paths(&tunnel_id).log_path);

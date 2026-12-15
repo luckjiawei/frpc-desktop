@@ -2,16 +2,11 @@
 import { on, send } from "@/utils/ipcUtils";
 import { useDebounceFn } from "@vueuse/core";
 import { ElMessage } from "element-plus";
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ipcRouters } from "@/core/IpcRouter";
+import { ipcRouters, listeners } from "@/core/IpcRouter";
 import LogView from "@/views/logger/LogView.vue";
-import {
-  LogRecord,
-  parseCloudflaredLog,
-  parseFrpcLog
-} from "@/views/logger/log";
-import { useLogAutoRefresh } from "@/views/logger/useLogAutoRefresh";
+import { useLiveLog } from "@/views/logger/useLiveLog";
 
 const visible = defineModel<boolean>({ required: true });
 const props = defineProps<{
@@ -19,19 +14,29 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
-const loading = ref(false);
-const records = ref<Array<LogRecord>>([]);
 const listenerCleanups: Array<() => void> = [];
 
-const loadLog = () => {
-  if (!props.tunnel) return;
-  loading.value = true;
-  send(ipcRouters.LOG.getFrpLogContent, { tunnelId: props.tunnel.id });
-};
+const {
+  records,
+  loading,
+  live,
+  startLive,
+  stopWatching,
+  loadSnapshot,
+  refresh,
+  clear,
+  dispose
+} = useLiveLog({
+  format: () =>
+    props.tunnel?.provider === "cloudflared" ? "cloudflared" : "frpc",
+  tunnelId: () => props.tunnel?.id,
+  watchRoute: ipcRouters.LOG.watchFrpLog,
+  unwatchRoute: ipcRouters.LOG.unwatchFrpLog,
+  snapshotRoute: ipcRouters.LOG.getFrpLogContent,
+  chunkListener: listeners.tunnelLog
+});
 
-const { autoRefresh, countdown } = useLogAutoRefresh(loadLog);
-
-const refreshLog = useDebounceFn(loadLog, 300);
+const refreshLog = useDebounceFn(refresh, 300);
 
 const openLocalLog = useDebounceFn(() => {
   if (!props.tunnel) return;
@@ -41,27 +46,31 @@ const openLocalLog = useDebounceFn(() => {
 watch(
   () => [visible.value, props.tunnel?.id],
   ([open]) => {
-    records.value = [];
-    // 抽屉打开时才自动刷新实例日志，关闭后停止轮询
-    autoRefresh.value = Boolean(open);
-    if (open) {
-      loadLog();
+    // 释放上一个实例的订阅（打开/切换/关闭都要处理）
+    stopWatching();
+    clear();
+    // 抽屉打开时订阅实例日志，关闭后立即退订，不再轮询拉取
+    if (open && props.tunnel) {
+      if (live.value) {
+        startLive();
+      } else {
+        loadSnapshot();
+      }
     }
   },
   { immediate: true }
 );
 
+watch(live, enabled => {
+  if (!visible.value || !props.tunnel) return;
+  if (enabled) {
+    startLive();
+  } else {
+    stopWatching();
+  }
+});
+
 onMounted(() => {
-  listenerCleanups.push(
-    on(ipcRouters.LOG.getFrpLogContent, (data: string) => {
-      const parse =
-        props.tunnel?.provider === "cloudflared"
-          ? parseCloudflaredLog
-          : parseFrpcLog;
-      records.value = data ? parse(data) : [];
-      loading.value = false;
-    })
-  );
   listenerCleanups.push(
     on(ipcRouters.LOG.openFrpcLogFile, () => {
       ElMessage({
@@ -74,6 +83,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   listenerCleanups.splice(0).forEach(off => off());
+  dispose();
 });
 </script>
 
@@ -86,13 +96,10 @@ onUnmounted(() => {
   >
     <log-view :log-records="records" :loading="loading">
       <template #toolbar>
-        <span v-if="autoRefresh" class="text-sm font-medium text-gray-300">
-          {{ t("logger.autoRefreshTime", { time: countdown }) }}
-        </span>
         <el-switch
-          v-model="autoRefresh"
+          v-model="live"
           size="small"
-          :active-text="t('logger.autoRefresh')"
+          :active-text="t('logger.live')"
           class="log-switch"
         />
         <el-button

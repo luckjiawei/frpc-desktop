@@ -4,6 +4,7 @@ pub mod db;
 pub mod diagnostics;
 pub mod discovery;
 pub mod downloader;
+pub mod log_stream;
 pub mod models;
 pub mod process;
 pub mod providers;
@@ -121,6 +122,7 @@ pub fn run() {
             };
 
             app.manage(app_state);
+            log_stream::attach(app.handle().clone());
 
             // The logger starts with the build default; apply the level saved
             // in desktop settings now that the database is available.

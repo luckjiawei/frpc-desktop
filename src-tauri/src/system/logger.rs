@@ -108,9 +108,13 @@ impl Log for FileLogger {
         if cfg!(debug_assertions) {
             eprint!("{}", line);
         }
-        if let Ok(mut file) = self.file.lock() {
-            let _ = file.write_all(line.as_bytes());
-        }
+        // Write and (when the app log view is open) stream in one critical
+        // section so a watch snapshot can never miss or duplicate this line.
+        crate::log_stream::stream().with_app_write(&line, || {
+            if let Ok(mut file) = self.file.lock() {
+                let _ = file.write_all(line.as_bytes());
+            }
+        });
     }
 
     fn flush(&self) {

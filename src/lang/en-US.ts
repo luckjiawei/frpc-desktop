@@ -706,8 +706,7 @@ export default {
     },
     refresh: "Refresh logs",
     openFile: "Open log file",
-    autoRefresh: "Auto Refresh",
-    autoRefreshTime: "{time}s after auto refresh"
+    live: "Live"
   },
   about: {
     button: {
