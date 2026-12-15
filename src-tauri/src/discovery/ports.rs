@@ -92,14 +92,6 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub fn key(self) -> &'static str {
-        match self {
-            Tier::Fast => "fast",
-            Tier::Top100 => "top100",
-            Tier::Top1000 => "top1000",
-            Tier::All => "all",
-        }
-    }
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "fast" => Some(Tier::Fast),
@@ -117,14 +109,6 @@ impl Tier {
             // The full range is described, not stored: 65535 constants would
             // bloat the binary for a list that is always 1..=65535.
             Tier::All => &ALL_MARKER,
-        }
-    }
-    pub fn len(self) -> u32 {
-        match self {
-            Tier::Fast => FAST.len() as u32,
-            Tier::Top100 => TOP100.len() as u32,
-            Tier::Top1000 => TOP1000.len() as u32,
-            Tier::All => 65535,
         }
     }
     /// Appends the ports of this tier to `out`. `All` streams the range so a
@@ -153,7 +137,6 @@ mod tests {
         for list in [&FAST[..], &TOP100[..], &TOP1000[..]] {
             assert!(sorted_unique(list));
         }
-        assert_eq!(Tier::All.len(), 65535);
     }
     #[test]
     fn tiers_cover_the_ports_that_used_to_be_missing() {

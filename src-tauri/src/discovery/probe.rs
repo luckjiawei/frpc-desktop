@@ -270,27 +270,17 @@ fn plan(
     }
     let announced_targets: HashSet<(IpAddr, u16)> = tasks.iter().copied().collect();
 
-    let ports = tier.ports();
+    // Build the tier once instead of per host; `All` expands to the range here.
+    let mut ports = Vec::new();
+    tier.push_ports(&mut ports);
     'hosts: for ip in &candidates {
-        if tier == Tier::All {
-            for port in 1u16..=65535 {
-                if tasks.len() >= MAX_PROBES {
-                    super::merge::truncated(snapshot, "probeLimit");
-                    break 'hosts;
-                }
-                if unique.insert((*ip, port)) {
-                    tasks.push((*ip, port));
-                }
+        for port in &ports {
+            if tasks.len() >= MAX_PROBES {
+                super::merge::truncated(snapshot, "probeLimit");
+                break 'hosts;
             }
-        } else {
-            for port in ports {
-                if tasks.len() >= MAX_PROBES {
-                    super::merge::truncated(snapshot, "probeLimit");
-                    break 'hosts;
-                }
-                if unique.insert((*ip, *port)) {
-                    tasks.push((*ip, *port));
-                }
+            if unique.insert((*ip, *port)) {
+                tasks.push((*ip, *port));
             }
         }
     }
