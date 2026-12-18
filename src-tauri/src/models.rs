@@ -433,6 +433,11 @@ pub struct AppLockStatus {
     pub enabled: bool,
     pub lock_on_startup: bool,
     pub auto_lock_minutes: i64,
+    /// Current backend lock state; at launch this already includes the
+    /// "locked at last exit" flag, so the renderer can trust it as the
+    /// initial lock decision.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 fn default_language() -> String {

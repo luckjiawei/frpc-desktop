@@ -358,7 +358,8 @@ export default {
         change: "Change password",
         remove: "Remove",
         lockOnStartup: "Lock on startup",
-        lockOnStartupHint: "Ask for the password the next time the app starts.",
+        lockOnStartupHint:
+          "Ask for the password the next time the app starts. The app also stays locked if it was locked when it closed.",
         autoLock: "Auto lock",
         autoLockHint:
           "Lock the app after this period without activity. Choose Off to disable.",

@@ -322,7 +322,8 @@ export default {
         change: "修改密码",
         remove: "移除",
         lockOnStartup: "启动时锁定",
-        lockOnStartupHint: "下次启动应用时需要输入密码。",
+        lockOnStartupHint:
+          "下次启动应用时需要输入密码；退出时处于锁定状态也会保持锁定。",
         autoLock: "自动锁定",
         autoLockHint:
           "无操作达到该时长后自动锁定应用，选择“关闭”则不自动锁定。",

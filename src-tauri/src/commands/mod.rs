@@ -530,6 +530,13 @@ async fn handle_ipc_send(
                     for id in &removed {
                         state.remove_tunnel_files(id);
                     }
+                    // Resetting all config deletes the desktop namespace,
+                    // including the app lock password and its locked flag.
+                    state.set_locked(false);
+                    let language = AppConfigRepository::get_system_config(&conn)
+                        .map(|config| config.language)
+                        .unwrap_or_else(|_| "en-US".to_string());
+                    let _ = crate::refresh_tray_menu(app, &language, false, false);
                     match ServerRepository::get_server_config(&conn, DEFAULT_TUNNEL_ID) {
                         Ok(server) => ApiResponse::success(
                             serde_json::to_value(server).unwrap_or(Value::Null),
@@ -1298,19 +1305,30 @@ async fn handle_ipc_send(
                     enabled,
                     lock_on_startup,
                     auto_lock_minutes,
+                    locked: state.is_locked(),
                 })
                 .unwrap_or(Value::Null),
             )
         }
         "system/setAppLockState" => {
-            let locked = args
+            let Some(requested) = args
                 .as_ref()
                 .and_then(|v| v.get("locked"))
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
-            state.set_locked(locked);
+            else {
+                return ApiResponse::fail("B1000", "Missing lock state");
+            };
             let conn = state.db.conn();
             let lock_enabled = AppConfigRepository::has_app_lock(&conn).unwrap_or(false);
+            // Locking without a password configured would leave no way to
+            // unlock, so a lock request is ignored until a password exists.
+            let locked = requested && lock_enabled;
+            state.set_locked(locked);
+            if lock_enabled {
+                if let Err(e) = AppConfigRepository::save_app_locked(&conn, locked) {
+                    log::warn!("Failed to persist app lock state: {}", e);
+                }
+            }
             let language = AppConfigRepository::get_system_config(&conn)
                 .map(|config| config.language)
                 .unwrap_or_else(|_| "en-US".to_string());
@@ -1386,6 +1404,9 @@ async fn handle_ipc_send(
             {
                 let conn = state.db.conn();
                 if let Err(e) = AppConfigRepository::remove_app_lock_hash(&conn) {
+                    return ApiResponse::internal_error(e.to_string());
+                }
+                if let Err(e) = AppConfigRepository::save_app_locked(&conn, false) {
                     return ApiResponse::internal_error(e.to_string());
                 }
             }

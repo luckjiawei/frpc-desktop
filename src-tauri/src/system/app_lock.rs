@@ -12,6 +12,18 @@ pub fn is_valid_auto_lock_minutes(minutes: i64) -> bool {
     (0..=MAX_AUTO_LOCK_MINUTES).contains(&minutes)
 }
 
+/// Whether the app must show the lock screen when it starts. A lock that only
+/// lives in memory can be bypassed by killing the process, so a locked state
+/// recorded at exit keeps the app locked on the next start even when
+/// "lock on startup" is disabled.
+pub fn should_start_locked(
+    lock_enabled: bool,
+    lock_on_startup: bool,
+    locked_at_exit: bool,
+) -> bool {
+    lock_enabled && (lock_on_startup || locked_at_exit)
+}
+
 /// Validates a password chosen by the user. The password is never trimmed:
 /// leading and trailing spaces are part of what the user typed.
 pub fn validate_new_password(password: &str) -> Result<(), &'static str> {
@@ -75,6 +87,15 @@ mod tests {
     #[test]
     fn malformed_hashes_never_verify() {
         assert!(!verify_password("anything", "not-a-phc-string"));
+    }
+
+    #[test]
+    fn startup_locks_when_configured_or_when_the_app_exited_locked() {
+        assert!(!should_start_locked(false, true, true));
+        assert!(should_start_locked(true, true, false));
+        assert!(should_start_locked(true, false, true));
+        assert!(should_start_locked(true, true, true));
+        assert!(!should_start_locked(true, false, false));
     }
 
     #[test]

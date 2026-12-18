@@ -149,8 +149,11 @@ flowchart LR
 | `desktop` | `lock_on_startup` | `boolean` | `true` | `system.lockOnStartup` |
 | `desktop` | `auto_lock_minutes` | `integer` | `0` | `system.autoLockMinutes`（无操作自动锁定的分钟数，0 表示关闭） |
 | `desktop` | `app_lock_hash` | `string` | Argon2id PHC 字符串 | 应用锁密码哈希（不返回 renderer） |
+| `desktop` | `app_locked` | `boolean` | `false` | 上次退出时的锁定状态；启动时与 `lock_on_startup` 任一为真即锁定 |
 
 `app_lock_hash` 只保存 Argon2id 生成的 PHC 字符串（已包含随机盐和参数），不保存明文密码；`system/getAppLockStatus` 只返回是否已设置，`system/verifyAppLockPassword` 在后端完成校验。密码无法通过界面找回；由于“重置全部配置”会删除 `desktop` 命名空间，执行后应用锁也会被移除。
+
+`app_locked` 由 `system/setAppLockState` 和托盘“锁定”写入，解锁后立即置为 `false`。启动时只要 `lock_on_startup` 或 `app_locked` 为真且已设置密码，就进入锁定状态，避免通过强杀进程绕过锁屏。锁定期间托盘“退出”置灰，`RunEvent::ExitRequested`（如 macOS 的 ⌘Q）也会被拦截并唤回锁屏窗口。
 
 `app_log_level` 可选值为 `error`、`warn`、`info`、`debug`，只控制应用自身写入 `log/main.log` 的日志级别；各实例的 frpc / cloudflared 日志级别仍保存在实例配置中，二者互不影响。开发构建未保存该配置时默认使用 `debug`，发布构建默认使用 `info`。
 

@@ -46,18 +46,23 @@ export const useAppLockStore = defineStore("appLock", {
           this.ready = true;
           if (!this.enabled) {
             this.locked = false;
-          } else if (firstStatus && this.lockOnStartup) {
-            this.locked = true;
+          } else if (firstStatus) {
+            // The backend owns the initial lock decision: it starts locked
+            // when "lock on startup" is enabled or when the app was locked
+            // the last time it exited, so killing the process cannot bypass
+            // the lock screen.
+            this.locked = Boolean(data?.locked);
           }
           this.reportLockState();
         },
         () => {
           // The lock cannot be verified without backend status, so do not
-          // strand the user on a blank window.
+          // strand the user on a blank window. Do not report an unlocked
+          // state here either: a failed status read must not clear the
+          // persisted lock.
           this.enabled = false;
           this.locked = false;
           this.ready = true;
-          this.reportLockState();
         }
       );
       onListener(listeners.appLock, () => this.lock());

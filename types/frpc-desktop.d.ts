@@ -82,6 +82,8 @@ interface AppLockStatus {
   lockOnStartup: boolean;
   /** 无操作后自动锁定的分钟数；0 表示关闭 */
   autoLockMinutes: number;
+  /** 当前锁定状态；启动时已包含“上次退出时处于锁定” */
+  locked: boolean;
 }
 
 type FrpcDesktopServer = BaseEntity &

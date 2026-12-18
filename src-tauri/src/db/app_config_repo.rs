@@ -148,6 +148,31 @@ impl AppConfigRepository {
         Self::upsert(conn, "desktop", "app_lock_hash", "string", hash)
     }
 
+    /// Whether the app was locked when it last exited. Persisted separately
+    /// from the password so killing the process cannot bypass the lock screen.
+    pub fn get_app_locked(conn: &Connection) -> Result<bool> {
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT config_value FROM t_frpcd_app_config
+                 WHERE scope_type = 'global' AND scope_id IS NULL AND namespace = 'desktop'
+                   AND config_key = 'app_locked' AND deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(matches!(value.as_deref(), Some("true") | Some("1")))
+    }
+
+    pub fn save_app_locked(conn: &Connection, locked: bool) -> Result<()> {
+        Self::upsert(
+            conn,
+            "desktop",
+            "app_locked",
+            "boolean",
+            &locked.to_string(),
+        )
+    }
+
     pub fn remove_app_lock_hash(conn: &Connection) -> Result<()> {
         conn.execute(
             "DELETE FROM t_frpcd_app_config
@@ -275,6 +300,11 @@ mod tests {
                 .as_deref(),
             Some("$argon2id$test")
         );
+        assert!(!AppConfigRepository::get_app_locked(&conn).unwrap());
+        AppConfigRepository::save_app_locked(&conn, true).unwrap();
+        assert!(AppConfigRepository::get_app_locked(&conn).unwrap());
+        AppConfigRepository::save_app_locked(&conn, false).unwrap();
+        assert!(!AppConfigRepository::get_app_locked(&conn).unwrap());
 
         let mut config = AppConfigRepository::get_system_config(&conn).unwrap();
         config.lock_on_startup = false;
@@ -285,7 +315,9 @@ mod tests {
         assert_eq!(saved.auto_lock_minutes, 15);
 
         AppConfigRepository::remove_app_lock_hash(&conn).unwrap();
+        AppConfigRepository::save_app_locked(&conn, false).unwrap();
         assert!(!AppConfigRepository::has_app_lock(&conn).unwrap());
+        assert!(!AppConfigRepository::get_app_locked(&conn).unwrap());
 
         drop(conn);
         drop(db);

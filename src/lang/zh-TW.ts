@@ -139,7 +139,8 @@ export default {
         change: "變更密碼",
         remove: "移除",
         lockOnStartup: "啟動時鎖定",
-        lockOnStartupHint: "下次啟動應用程式時需要輸入密碼。",
+        lockOnStartupHint:
+          "下次啟動應用程式時需要輸入密碼；結束時處於鎖定狀態也會保持鎖定。",
         autoLock: "自動鎖定",
         autoLockHint:
           "無操作達到此時間後自動鎖定應用程式，選擇「關閉」則不自動鎖定。",
