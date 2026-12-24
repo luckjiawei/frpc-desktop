@@ -212,7 +212,7 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             if let Err(err) = runtime.stop_all(&app_handle).await {
-                                log::warn!("Failed to stop all tunnels: {err}");
+                                log::warn!("Failed to stop all tunnels: {}", err);
                             }
                         });
                     }
@@ -234,7 +234,7 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             if let Err(err) = runtime.stop_all(&app_handle).await {
-                                log::warn!("Failed to stop all tunnels: {err}");
+                                log::warn!("Failed to stop all tunnels: {}", err);
                             }
                             app_handle.exit(0);
                         });
@@ -361,7 +361,7 @@ pub fn run() {
                 tauri::async_runtime::block_on(async move {
                     discovery.shutdown().await;
                     if let Err(err) = runtime.stop_all(&app).await {
-                        log::warn!("Failed to stop all tunnels: {err}");
+                        log::warn!("Failed to stop all tunnels: {}", err);
                     }
                 });
             }

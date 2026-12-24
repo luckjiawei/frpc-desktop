@@ -1,34 +1,46 @@
-//! One kill-on-close job per tunnel. Never launch a helper during Windows shutdown.
+//! Prefer a kill-on-close job, but allow tunnels in restrictive Windows sessions.
+//! Neither stop path needs to launch a helper during shutdown.
 
 use super::RuntimeManager;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::AppHandle;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout_at, Instant};
 use windows_sys::Win32::{
-    Foundation::INVALID_HANDLE_VALUE,
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-        },
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
-        Threading::{
-            GetProcessIdOfThread, OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
-        },
+        Threading::{TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW},
     },
 };
 
-pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) struct Process {
+    pid: u32,
+    supervisor: Arc<Supervisor>,
+    pub(super) stopping: Option<StopRequest>,
+}
+
+impl Process {
+    pub(super) fn new(pid: u32, supervisor: Arc<Supervisor>) -> Self {
+        Self {
+            pid,
+            supervisor,
+            stopping: None,
+        }
+    }
+}
 
 pub(super) struct StopRequest {
     deadline: Instant,
@@ -41,61 +53,82 @@ impl StopRequest {
     }
 }
 
-pub(super) struct Job(OwnedHandle);
+pub(super) enum Supervisor {
+    Job(OwnedHandle),
+    Direct(OwnedHandle),
+}
 
-impl Job {
-    fn new() -> io::Result<Self> {
-        // SAFETY: the unnamed job is non-inheritable. We take ownership of the
-        // handle exactly once and pass the API a correctly sized limits buffer.
-        unsafe {
-            let raw = CreateJobObjectW(ptr::null(), ptr::null());
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = Self(OwnedHandle::from_raw_handle(raw));
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                raw,
-                JobObjectExtendedLimitInformation,
-                ptr::from_ref(&limits).cast(),
-                size_of_val(&limits) as u32,
-            ) == 0
-            {
+// Prepare the job before spawn to minimize the gap before assignment, without
+// requiring suspended startup or access to the child's threads.
+pub(super) fn prepare_job(command: &mut Command) -> io::Result<OwnedHandle> {
+    command.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
+    // SAFETY: the unnamed job is non-inheritable. We take ownership of the
+    // handle exactly once and pass the API a correctly sized limits buffer.
+    unsafe {
+        let raw = CreateJobObjectW(ptr::null(), ptr::null());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            ptr::from_ref(&limits).cast(),
+            size_of_val(&limits) as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+impl Supervisor {
+    pub(super) fn attach(child: &Child, job: io::Result<OwnedHandle>) -> io::Result<Arc<Self>> {
+        let raw = child.raw_handle().ok_or(io::ErrorKind::NotFound)?;
+        let supervisor = match job.and_then(|job| {
+            // SAFETY: child and job own the handles for this call.
+            if unsafe { AssignProcessToJobObject(job.as_raw_handle(), raw) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(job)
-        }
-    }
-
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Arc<Self>)> {
-        let job = Arc::new(Self::new()?);
-        // The child must not run (and potentially spawn helpers) until it
-        // belongs to the job. On any setup error kill_on_drop stops it.
-        let child = command
-            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
-            .kill_on_drop(true)
-            .spawn()?;
-        let handle = child.raw_handle().ok_or(io::ErrorKind::NotFound)?;
-        // SAFETY: job and child own the handles for the duration of this call.
-        if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), handle) } == 0 {
-            let err = io::Error::last_os_error();
-            return Err(io::Error::new(
-                err.kind(),
-                format!("Cannot assign tunnel to a Windows job: {err}"),
-            ));
-        }
-        resume_main_thread(child.id().ok_or(io::ErrorKind::NotFound)?)?;
-        Ok((child, job))
+        }) {
+            Ok(job) => Self::Job(job),
+            Err(err) => {
+                // A parent job can prohibit nesting. Keep the original child
+                // running; this fallback supervises only the root process.
+                log::warn!(
+                    "Windows job unavailable; supervising tunnel process directly: {}",
+                    err
+                );
+                // SAFETY: child still owns raw. Duplicate it for the stop path
+                // rather than opening a potentially recycled PID later.
+                Self::Direct(unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned()?)
+            }
+        };
+        Ok(Arc::new(supervisor))
     }
 
     fn active_processes(&self) -> io::Result<u32> {
+        let job = match self {
+            Self::Job(job) => job,
+            Self::Direct(process) => {
+                // SAFETY: self retains the process handle for this nonblocking query.
+                return match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                    WAIT_OBJECT_0 => Ok(0),
+                    WAIT_TIMEOUT => Ok(1),
+                    _ => Err(io::Error::last_os_error()),
+                };
+            }
+        };
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: the accounting buffer matches the information class and
         // remains writable until the query returns.
         if unsafe {
             QueryInformationJobObject(
-                self.0.as_raw_handle(),
+                job.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 ptr::from_mut(&mut info).cast(),
                 size_of_val(&info) as u32,
@@ -109,9 +142,19 @@ impl Job {
     }
 
     fn terminate(&self) -> io::Result<()> {
-        // SAFETY: keep the job open so we can observe the whole tree draining.
-        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
-            return Err(io::Error::last_os_error());
+        // SAFETY: each variant owns a handle of the corresponding type.
+        let result = unsafe {
+            match self {
+                Self::Job(job) => TerminateJobObject(job.as_raw_handle(), 1),
+                Self::Direct(process) => TerminateProcess(process.as_raw_handle(), 1),
+            }
+        };
+        if result == 0 {
+            let err = io::Error::last_os_error();
+            // TerminateProcess can race a natural exit.
+            if !matches!(self.active_processes(), Ok(0)) {
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -130,7 +173,7 @@ impl Job {
                 Err(err) => Err(err),
             };
             if let Err(err) = result {
-                log::warn!("Cannot confirm tunnel job cleanup: {err}");
+                log::warn!("Cannot confirm tunnel process cleanup: {}", err);
             }
             sleep(delay).await;
             delay = (delay * 2).min(Duration::from_secs(5));
@@ -138,68 +181,35 @@ impl Job {
     }
 }
 
-fn resume_main_thread(pid: u32) -> io::Result<()> {
-    // Tokio exposes the process handle but not the primary thread handle.
-    // A newly created, suspended child has not run any user code yet.
-    // SAFETY: own both handles, check each failure sentinel and recheck the
-    // thread owner after opening it to avoid acting on a recycled thread ID.
-    unsafe {
-        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = OwnedHandle::from_raw_handle(raw);
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        let mut found = Thread32First(snapshot.as_raw_handle(), &mut entry);
-        while found != 0 {
-            if entry.th32OwnerProcessID == pid {
-                let raw = OpenThread(
-                    THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
-                    0,
-                    entry.th32ThreadID,
-                );
-                if raw.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let thread = OwnedHandle::from_raw_handle(raw);
-                if GetProcessIdOfThread(thread.as_raw_handle()) != pid {
-                    return Err(io::ErrorKind::NotFound.into());
-                }
-                return match ResumeThread(thread.as_raw_handle()) {
-                    1 => Ok(()),
-                    u32::MAX => Err(io::Error::last_os_error()),
-                    _ => Err(io::Error::other("Unexpected tunnel thread suspend count")),
-                };
-            }
-            found = Thread32Next(snapshot.as_raw_handle(), &mut entry);
-        }
-        Err(io::Error::last_os_error())
-    }
-}
-
 impl RuntimeManager {
-    pub(super) async fn stop_windows(&self, id: Option<&str>, deadline: Instant) -> io::Result<()> {
+    pub async fn stop(&self, _app: &AppHandle, tunnel_id: &str) -> io::Result<()> {
+        self.stop_windows(Some(tunnel_id), Instant::now() + STOP_TIMEOUT)
+            .await
+    }
+
+    pub async fn stop_all(&self, _app: &AppHandle) -> io::Result<()> {
+        self.stop_windows(None, Instant::now() + STOP_TIMEOUT).await
+    }
+
+    async fn stop_windows(&self, tunnel_id: Option<&str>, deadline: Instant) -> io::Result<()> {
         let mut pending = Vec::new();
         let mut failure = None;
         {
             let mut instances = self.instances.lock().await;
-            for (key, state) in instances.iter_mut() {
-                if id.is_some_and(|id| key != id) {
+            for (id, state) in instances.iter_mut() {
+                if tunnel_id.is_some_and(|target| id != target) {
                     continue;
                 }
                 let Some(process) = state.process.as_mut() else {
-                    if id.is_some() {
+                    if tunnel_id.is_some() {
                         state.mark_stopped();
                     }
                     continue;
                 };
                 if process.stopping.is_none() {
-                    log::info!("tunnel {} stopping, pid {}", key, process.pid);
-                    if let Err(err) = process.job.terminate() {
-                        log::warn!("Failed to stop tunnel {}: {}", key, err);
+                    log::info!("tunnel {} stopping, pid {}", id, process.pid);
+                    if let Err(err) = process.supervisor.terminate() {
+                        log::warn!("Failed to stop tunnel {}: {}", id, err);
                         failure = Some(err);
                         continue;
                     }
@@ -215,7 +225,7 @@ impl RuntimeManager {
                 }
             }
         }
-        // Signal every job before waiting, using a single shutdown budget.
+        // Signal every tunnel before waiting, using a single shutdown budget.
         for (deadline, mut receiver) in pending {
             timeout_at(deadline, receiver.wait_for(|done| *done))
                 .await
@@ -229,29 +239,50 @@ impl RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{InstanceState, LaunchSpec, LogSignal, ProcessTree};
+    use crate::process::{InstanceState, LaunchSpec, LogSignal};
     use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
     use tokio::time::timeout;
 
-    fn idle_child(with_helper: bool) -> (Child, Arc<Job>) {
+    fn idle_child(deny_job: bool) -> (Child, Arc<Supervisor>) {
         let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/D", "/Q"]);
-        if with_helper {
-            // The first thing the root does is launch another cmd that
-            // waits on the inherited stdin pipe.
-            cmd.args(["/C", "cmd.exe", "/D", "/Q"]);
-        }
-        cmd.stdin(Stdio::piped())
+        cmd.args(["/D", "/Q"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        Job::spawn(&mut cmd).unwrap()
+        let job = prepare_job(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let job = if deny_job {
+            Err(io::ErrorKind::PermissionDenied.into())
+        } else {
+            job
+        };
+        let supervisor = Supervisor::attach(&child, job).unwrap();
+        (child, supervisor)
     }
 
     #[tokio::test]
-    async fn root_exit_drains_immediate_descendants_but_not_other_tunnels() {
-        let (mut first, job) = idle_child(true);
+    async fn denied_job_still_allows_start_and_direct_stop() {
+        let (mut child, supervisor) = idle_child(true);
+        assert!(matches!(&*supervisor, Supervisor::Direct(_)));
+        assert!(child.try_wait().unwrap().is_none());
+        let _stdin = child.stdin.take();
+        supervisor.terminate().unwrap();
+        timeout(STOP_TIMEOUT, child.wait()).await.unwrap().unwrap();
+        assert_eq!(supervisor.active_processes().unwrap(), 0);
+        // A concurrent natural exit must not turn stop into a failure.
+        supervisor.terminate().unwrap();
+    }
+
+    #[tokio::test]
+    async fn root_exit_drains_job_descendants_but_not_other_tunnels() {
+        let (mut first, job) = idle_child(false);
         let (mut second, other) = idle_child(false);
-        let _stdin = first.stdin.take();
+        assert!(matches!(&*job, Supervisor::Job(_)));
+        assert!(matches!(&*other, Supervisor::Job(_)));
+        // Job membership only covers children created after assignment.
+        let mut stdin = first.stdin.take().unwrap();
+        stdin.write_all(b"cmd.exe /D /Q\r\n").await.unwrap();
         let _other_stdin = second.stdin.take();
         timeout(Duration::from_secs(5), async {
             while job.active_processes().unwrap() < 2 {
@@ -270,20 +301,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_all_signals_every_job_even_with_an_expired_deadline() {
+    async fn stop_all_signals_both_modes_even_with_an_expired_deadline() {
         let runtime = RuntimeManager::new();
         let mut children = Vec::new();
-        for id in ["a", "b"] {
-            let (child, job) = idle_child(false);
+        for (id, deny_job) in [("a", false), ("b", true)] {
+            let (child, supervisor) = idle_child(deny_job);
             runtime.instances.lock().await.insert(
                 id.into(),
                 InstanceState {
                     provider: "frpc".into(),
-                    process: Some(ProcessTree {
-                        pid: child.id().unwrap(),
-                        job,
-                        stopping: None,
-                    }),
+                    process: Some(Process::new(child.id().unwrap(), supervisor)),
                     running: true,
                     last_start_time: 1,
                     connection_error: None,

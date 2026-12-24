@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 mod windows;
 
 pub const TUNNEL_STATUS_CHANNEL: &str = "tunnel:status";
@@ -38,17 +38,12 @@ pub enum LogSignal {
 
 pub type LogClassifier = fn(&str) -> LogSignal;
 
-struct ProcessTree {
-    pid: u32,
-    #[cfg(windows)]
-    job: Arc<windows::Job>,
-    #[cfg(windows)]
-    stopping: Option<windows::StopRequest>,
-}
-
 struct InstanceState {
     provider: String,
-    process: Option<ProcessTree>,
+    #[cfg(not(target_os = "windows"))]
+    child_pid: Option<u32>,
+    #[cfg(target_os = "windows")]
+    process: Option<windows::Process>,
     running: bool,
     last_start_time: i64,
     connection_error: Option<String>,
@@ -65,6 +60,14 @@ impl InstanceState {
         self.running = false;
         self.last_start_time = -1;
         self.connection_error = None;
+    }
+
+    fn mark_exited(&mut self, is_err_exit: bool) {
+        self.running = false;
+        self.last_start_time = -1;
+        if is_err_exit && self.connection_error.is_none() {
+            self.connection_error = Some("进程异常退出，请查看日志".to_string());
+        }
     }
 
     fn to_status(&self, tunnel_id: &str) -> TunnelStatus {
@@ -99,8 +102,8 @@ impl RuntimeManager {
         instances.get(tunnel_id).map_or(false, |s| s.running)
     }
 
-    #[cfg(not(windows))]
-    async fn running_ids(&self) -> Vec<String> {
+    #[cfg(not(target_os = "windows"))]
+    pub async fn running_ids(&self) -> Vec<String> {
         let instances = self.instances.lock().await;
         instances
             .iter()
@@ -153,30 +156,27 @@ impl RuntimeManager {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
 
-        let spawn_error = |e| {
+        #[cfg(target_os = "windows")]
+        let job = windows::prepare_job(&mut cmd);
+
+        let mut child = cmd.spawn().map_err(|e| {
             log::error!("tunnel {} ({}) failed to spawn: {}", tunnel_id, provider, e);
             e
-        };
-        #[cfg(windows)]
-        let (mut child, job) = windows::Job::spawn(&mut cmd).map_err(spawn_error)?;
-        #[cfg(not(windows))]
-        let mut child = cmd.spawn().map_err(spawn_error)?;
+        })?;
+        #[cfg(target_os = "windows")]
+        let supervisor = windows::Supervisor::attach(&child, job)?;
         let pid = child
             .id()
             .ok_or_else(|| anyhow::anyhow!("missing tunnel process ID"))?;
-        let process = ProcessTree {
-            pid,
-            #[cfg(windows)]
-            job: job.clone(),
-            #[cfg(windows)]
-            stopping: None,
-        };
         log::info!("tunnel {} ({}) started, pid {}", tunnel_id, provider, pid);
 
         let generation = instances.get(tunnel_id).map_or(0, |s| s.generation) + 1;
         let state = InstanceState {
             provider: provider.to_string(),
-            process: Some(process),
+            #[cfg(not(target_os = "windows"))]
+            child_pid: Some(pid),
+            #[cfg(target_os = "windows")]
+            process: Some(windows::Process::new(pid, supervisor.clone())),
             running: true,
             last_start_time: now,
             connection_error: None,
@@ -217,11 +217,11 @@ impl RuntimeManager {
         tauri::async_runtime::spawn(async move {
             let exit = child.wait().await;
             log::info!("tunnel {} process exited: {:?}", id, exit);
-            #[cfg(windows)]
-            job.drain().await;
+            #[cfg(target_os = "windows")]
+            supervisor.drain().await;
             let is_err_exit = !matches!(&exit, Ok(s) if s.success());
 
-            #[cfg(windows)]
+            #[cfg(target_os = "windows")]
             let stopping;
             let status = {
                 let mut instances = instances.lock().await;
@@ -232,25 +232,24 @@ impl RuntimeManager {
                     // Stopped on purpose or already replaced by a new start.
                     return;
                 }
-                #[cfg(windows)]
+                #[cfg(not(target_os = "windows"))]
                 {
-                    stopping = state.process.as_mut().and_then(|p| p.stopping.take());
+                    state.child_pid = None;
+                    state.mark_exited(is_err_exit);
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    stopping = state.process.take().and_then(|process| process.stopping);
                     if stopping.is_some() {
                         state.mark_stopped();
+                    } else {
+                        state.mark_exited(is_err_exit);
                     }
                 }
-                if state.running {
-                    state.running = false;
-                    state.last_start_time = -1;
-                    if is_err_exit && state.connection_error.is_none() {
-                        state.connection_error = Some("进程异常退出，请查看日志".to_string());
-                    }
-                }
-                state.process = None;
                 state.to_status(&id)
             };
             let _ = app.emit(TUNNEL_STATUS_CHANNEL, ApiResponse::success(status));
-            #[cfg(windows)]
+            #[cfg(target_os = "windows")]
             if let Some(request) = stopping {
                 request.complete();
             }
@@ -306,41 +305,26 @@ impl RuntimeManager {
         });
     }
 
-    #[cfg(windows)]
-    pub async fn stop(&self, _app: &AppHandle, tunnel_id: &str) -> std::io::Result<()> {
-        self.stop_windows(
-            Some(tunnel_id),
-            tokio::time::Instant::now() + windows::STOP_TIMEOUT,
-        )
-        .await
-    }
-
-    #[cfg(not(windows))]
+    #[cfg(not(target_os = "windows"))]
     pub async fn stop(&self, app: &AppHandle, tunnel_id: &str) -> std::io::Result<()> {
-        let (process, status) = {
+        let (pid, status) = {
             let mut instances = self.instances.lock().await;
             let Some(state) = instances.get_mut(tunnel_id) else {
                 return Ok(());
             };
-            let process = state.process.take();
+            let pid = state.child_pid.take();
             state.mark_stopped();
-            (process, state.to_status(tunnel_id))
+            (pid, state.to_status(tunnel_id))
         };
-        if let Some(process) = process {
-            log::info!("tunnel {} stopping, pid {}", tunnel_id, process.pid);
-            let _ = tokio::task::spawn_blocking(move || Self::kill_process_tree(process)).await;
+        if let Some(pid) = pid {
+            log::info!("tunnel {} stopping, pid {}", tunnel_id, pid);
+            let _ = tokio::task::spawn_blocking(move || Self::kill_process_tree(pid)).await;
         }
         let _ = app.emit(TUNNEL_STATUS_CHANNEL, ApiResponse::success(status));
         Ok(())
     }
 
-    #[cfg(windows)]
-    pub async fn stop_all(&self, _app: &AppHandle) -> std::io::Result<()> {
-        self.stop_windows(None, tokio::time::Instant::now() + windows::STOP_TIMEOUT)
-            .await
-    }
-
-    #[cfg(not(windows))]
+    #[cfg(not(target_os = "windows"))]
     pub async fn stop_all(&self, app: &AppHandle) -> std::io::Result<()> {
         for id in self.running_ids().await {
             self.stop(app, &id).await?;
@@ -374,9 +358,8 @@ impl RuntimeManager {
         true
     }
 
-    #[cfg(not(windows))]
-    fn kill_process_tree(process: ProcessTree) {
-        let pid = process.pid;
+    #[cfg(not(target_os = "windows"))]
+    fn kill_process_tree(pid: u32) {
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -401,6 +384,9 @@ mod tests {
             "1".to_string(),
             InstanceState {
                 provider: "frpc".to_string(),
+                #[cfg(not(target_os = "windows"))]
+                child_pid: None,
+                #[cfg(target_os = "windows")]
                 process: None,
                 running: true,
                 last_start_time: 1,
