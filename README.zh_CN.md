@@ -46,6 +46,8 @@
 
 解压 Windows 便携版 zip 后运行 `Frpc-Desktop.exe`。便携版需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download)，当前的 Windows 10/11 系统通常已预装。
 
+在 Windows 上，退出应用或关机时会停止各隧道及其子进程，无需启动 `taskkill.exe`。如果系统策略不允许应用使用 Windows Job Object 管理隧道，该隧道将启动失败，以免退出后残留进程。
+
 > 2.0 基于 Tauri 2 全面重构，安装包体积比 1.x 的 Electron 版本小很多。
 
 ### 通过 WinGet 安装（Windows）

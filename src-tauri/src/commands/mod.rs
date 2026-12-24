@@ -514,7 +514,9 @@ async fn handle_ipc_send(
             }
         }
         "server/resetAllConfig" => {
-            state.runtime.stop_all(app).await;
+            if let Err(err) = state.runtime.stop_all(app).await {
+                return ApiResponse::internal_error(err.to_string());
+            }
             let removed: Vec<String> = {
                 let conn = state.db.conn();
                 TunnelRepository::list(&conn)
@@ -859,7 +861,9 @@ async fn handle_ipc_send(
         }
         "tunnel/delete" => {
             let tunnel_id = tunnel_id_or_return!(args);
-            state.runtime.stop(app, &tunnel_id).await;
+            if let Err(err) = state.runtime.stop(app, &tunnel_id).await {
+                return ApiResponse::internal_error(err.to_string());
+            }
             let deleted = {
                 let conn = state.db.conn();
                 TunnelRepository::delete(&conn, &tunnel_id)
@@ -983,7 +987,13 @@ async fn handle_ipc_send(
         }
         "launch/terminate" => {
             let tunnel_id = tunnel_id_or_return!(args);
-            state.runtime.stop(app, &tunnel_id).await;
+            if let Err(err) = state.runtime.stop(app, &tunnel_id).await {
+                return ApiResponse::fail_with_data(
+                    "B1000",
+                    err.to_string(),
+                    serde_json::json!({ "tunnelId": tunnel_id }),
+                );
+            }
             ApiResponse::success(serde_json::json!({ "tunnelId": tunnel_id }))
         }
         "launch/launch" => {
@@ -1012,7 +1022,9 @@ async fn handle_ipc_send(
             ApiResponse::success(serde_json::json!({ "failures": failures }))
         }
         "launch/terminateAll" => {
-            state.runtime.stop_all(app).await;
+            if let Err(err) = state.runtime.stop_all(app).await {
+                return ApiResponse::internal_error(err.to_string());
+            }
             ApiResponse::success_empty()
         }
 
@@ -1538,7 +1550,9 @@ async fn handle_ipc_send(
             // std::process::exit, so the regular RunEvent cleanup would not
             // run. Stop frpc/cloudflared children first for every platform.
             state.discovery.shutdown().await;
-            state.runtime.stop_all(app).await;
+            if let Err(err) = state.runtime.stop_all(app).await {
+                return ApiResponse::internal_error(err.to_string());
+            }
 
             match update.install(bytes) {
                 Ok(()) => {

@@ -46,6 +46,8 @@ Get the latest packages from [Releases](https://github.com/luckjiawei/frpc-deskt
 
 Extract the Windows portable zip and run `Frpc-Desktop.exe`. It requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download), which is normally already present on current Windows 10/11 systems.
 
+On Windows, quitting the app or shutting down stops each tunnel and its child processes without launching `taskkill.exe`. If a system policy prevents the app from managing a tunnel with a Windows Job Object, the tunnel fails to start rather than leaving unmanaged processes behind.
+
 > 2.0 is a full rebuild on Tauri 2 — installers are much smaller than the 1.x Electron builds.
 
 ### Install with WinGet (Windows)
