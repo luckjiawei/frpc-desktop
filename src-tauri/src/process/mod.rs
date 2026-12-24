@@ -16,6 +16,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+#[cfg(windows)]
+mod windows;
+
 pub const TUNNEL_STATUS_CHANNEL: &str = "tunnel:status";
 
 pub struct LaunchSpec {
@@ -35,9 +38,15 @@ pub enum LogSignal {
 
 pub type LogClassifier = fn(&str) -> LogSignal;
 
+struct ProcessTree {
+    pid: u32,
+    #[cfg(windows)]
+    handles: windows::ProcessHandles,
+}
+
 struct InstanceState {
     provider: String,
-    child_pid: Option<u32>,
+    process: Option<ProcessTree>,
     running: bool,
     last_start_time: i64,
     connection_error: Option<String>,
@@ -135,20 +144,27 @@ impl RuntimeManager {
         #[cfg(target_os = "windows")]
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
         }
 
         let mut child = cmd.spawn().map_err(|e| {
             log::error!("tunnel {} ({}) failed to spawn: {}", tunnel_id, provider, e);
             e
         })?;
-        let pid = child.id().unwrap_or(0);
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("missing tunnel process ID"))?;
+        let process = ProcessTree {
+            pid,
+            #[cfg(windows)]
+            handles: windows::ProcessHandles::attach(&child)?,
+        };
         log::info!("tunnel {} ({}) started, pid {}", tunnel_id, provider, pid);
 
         let generation = instances.get(tunnel_id).map_or(0, |s| s.generation) + 1;
         let state = InstanceState {
             provider: provider.to_string(),
-            child_pid: Some(pid),
+            process: Some(process),
             running: true,
             last_start_time: now,
             connection_error: None,
@@ -201,7 +217,7 @@ impl RuntimeManager {
                     return;
                 }
                 state.running = false;
-                state.child_pid = None;
+                state.process = None;
                 state.last_start_time = -1;
                 if is_err_exit && state.connection_error.is_none() {
                     state.connection_error = Some("进程异常退出，请查看日志".to_string());
@@ -262,23 +278,23 @@ impl RuntimeManager {
     }
 
     pub async fn stop(&self, app: &AppHandle, tunnel_id: &str) {
-        let (pid, status) = {
+        let (process, status) = {
             let mut instances = self.instances.lock().await;
             let Some(state) = instances.get_mut(tunnel_id) else {
                 return;
             };
-            let pid = state.child_pid.take();
+            let process = state.process.take();
             // Invalidate pending output before callers can remove this instance's files.
             // A natural exit keeps its generation so its final log lines can drain.
             state.generation += 1;
             state.running = false;
             state.last_start_time = -1;
             state.connection_error = None;
-            (pid, state.to_status(tunnel_id))
+            (process, state.to_status(tunnel_id))
         };
-        if let Some(pid) = pid {
-            log::info!("tunnel {} stopping, pid {}", tunnel_id, pid);
-            let _ = tokio::task::spawn_blocking(move || Self::kill_process_tree(pid)).await;
+        if let Some(process) = process {
+            log::info!("tunnel {} stopping, pid {}", tunnel_id, process.pid);
+            let _ = tokio::task::spawn_blocking(move || Self::kill_process_tree(process)).await;
         }
         let _ = app.emit(TUNNEL_STATUS_CHANNEL, ApiResponse::success(status));
     }
@@ -315,16 +331,15 @@ impl RuntimeManager {
         true
     }
 
-    fn kill_process_tree(pid: u32) {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .output();
+    fn kill_process_tree(process: ProcessTree) {
+        #[cfg(windows)]
+        if let Err(err) = process.handles.terminate() {
+            log::warn!("Failed to stop tunnel process {}: {}", process.pid, err);
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(windows))]
         {
+            let pid = process.pid;
             unsafe {
                 libc::kill(pid as i32, libc::SIGTERM);
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -350,7 +365,7 @@ mod tests {
             "1".to_string(),
             InstanceState {
                 provider: "frpc".to_string(),
-                child_pid: None,
+                process: None,
                 running: true,
                 last_start_time: 1,
                 connection_error: None,
