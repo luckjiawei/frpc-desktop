@@ -184,6 +184,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # A failed Arm64 build doesn't stop the release, so its earlier files must not stay in the draft.
+      - name: Remove earlier Arm64 files from the draft
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          # The first run has no release yet.
+          names=$(gh release view "$TAG_NAME" --json isDraft,assets \
+            --jq 'select(.isDraft) | .assets[].name | select(contains("_arm64"))') || exit 0
+          for name in $names; do
+            gh release delete-asset "$TAG_NAME" "$name" --yes
+          done
+
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -282,9 +298,8 @@ jobs:
           # 先保持草稿：所有平台的包与 portable ZIP 上传成功后，才由 publish 任务公开
           releaseDraft: true
           prerelease: false
-          uploadUpdaterJson: true
-          uploadUpdaterSignatures: true
-          updaterJsonPreferNsis: true
+          # The publish job writes latest.json. Signatures are uploaded with the installers.
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: Package Windows portable
@@ -412,4 +427,36 @@ jobs:
             echo "::notice::Tag ${TAG_NAME} moved since this run started; leaving the release to the newer run."
             exit 0
           fi
+
+          # latest.json is written once, from all signatures. When each build job
+          # added its own entries, jobs that finished together could drop some.
+          gh release download "${TAG_NAME}" -p '*.sig' -D sigs --clobber
+          jq -n --arg version "${TAG_NAME#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $version, notes: "", pub_date: $date, platforms: {}}' > latest.json
+          add() {
+            sig=$(find sigs -name "*$1.sig" -printf '%f')
+            if [ -z "$sig" ]; then
+              # A failed Arm64 build doesn't hold back the release.
+              if [[ "$1" == _arm64* ]]; then
+                echo "::warning::This release has no Windows Arm64 package *$1"
+                return
+              fi
+              echo "::error::No signature found for *$1"
+              exit 1
+            fi
+            jq --rawfile sig "sigs/$sig" --arg url "https://github.com/${GH_REPO}/releases/download/${TAG_NAME}/${sig%.sig}" \
+              '.platforms += ($ARGS.positional | map({(.): {signature: $sig, url: $url}}) | add)' \
+              latest.json --args "${@:2}" > next.json
+            mv next.json latest.json
+          }
+          add _x64-setup.exe windows-x86_64 windows-x86_64-nsis
+          add _x64_en-US.msi windows-x86_64-msi
+          add _arm64-setup.exe windows-aarch64 windows-aarch64-nsis
+          add _arm64_en-US.msi windows-aarch64-msi
+          add .AppImage linux-x86_64 linux-x86_64-appimage
+          add .deb linux-x86_64-deb
+          add .rpm linux-x86_64-rpm
+          add _universal.app.tar.gz darwin-aarch64 darwin-x86_64 darwin-aarch64-app darwin-x86_64-app
+          gh release upload "${TAG_NAME}" latest.json --clobber
+
           gh release edit "${TAG_NAME}" --draft=false

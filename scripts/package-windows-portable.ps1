@@ -9,12 +9,16 @@ $Version = $Version -replace '^v', ''
 $releaseDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../src-tauri/target/release'))
 $sourceExe = Join-Path $releaseDir 'frpc-desktop.exe'
 $sourceWebView2Loader = Join-Path $releaseDir 'WebView2Loader.dll'
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-$zipPath = Join-Path $releaseDir "Frpc-Desktop_${Version}_windows_${arch}_portable.zip"
 
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
   throw "Windows executable not found: $sourceExe"
 }
+
+# The file name follows the executable: 0xAA64 in its header means Arm64.
+$bytes = [System.IO.File]::ReadAllBytes($sourceExe)
+$machine = [System.BitConverter]::ToUInt16($bytes, [System.BitConverter]::ToInt32($bytes, 0x3C) + 4)
+$arch = if ($machine -eq 0xAA64) { 'arm64' } else { 'x64' }
+$zipPath = Join-Path $releaseDir "Frpc-Desktop_${Version}_windows_${arch}_portable.zip"
 
 $stagingDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $stagingDir | Out-Null
