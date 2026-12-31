@@ -40,7 +40,7 @@ Get the latest packages from [Releases](https://github.com/luckjiawei/frpc-deskt
 
 | Platform | Packages |
 | --- | --- |
-| Windows | `.msi` and `.exe` installers; portable `.zip` (standalone EXE, x64) |
+| Windows | `.msi` and `.exe` installers; portable `.zip` (standalone EXE); x64 and Arm64 |
 | macOS | `.dmg` (Apple Silicon and Intel) |
 | Linux | `.AppImage`, `.deb`, `.rpm` |
 

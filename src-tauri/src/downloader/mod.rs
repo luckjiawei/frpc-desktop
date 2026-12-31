@@ -114,9 +114,13 @@ impl VersionManager {
     }
 
     /// cloudflared publishes one asset per platform: a `.tgz` on macOS, an
-    /// `.exe` on Windows and a bare binary on Linux. Windows on ARM has none.
+    /// `.exe` on Windows and a bare binary on Linux. Windows on ARM has none,
+    /// so it gets the x64 one, which Windows runs with emulation.
     pub fn get_cloudflared_asset_name() -> Option<String> {
-        let (os, arch) = Self::get_arch_patterns();
+        let (os, arch) = match Self::get_arch_patterns() {
+            ("windows", "arm64") => ("windows", "amd64"),
+            other => other,
+        };
         let suffix = match os {
             "darwin" if arch == "amd64" || arch == "arm64" => ".tgz",
             "windows" if arch == "amd64" || arch == "386" => ".exe",

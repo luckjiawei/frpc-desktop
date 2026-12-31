@@ -9,7 +9,8 @@ $Version = $Version -replace '^v', ''
 $releaseDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../src-tauri/target/release'))
 $sourceExe = Join-Path $releaseDir 'frpc-desktop.exe'
 $sourceWebView2Loader = Join-Path $releaseDir 'WebView2Loader.dll'
-$zipPath = Join-Path $releaseDir "Frpc-Desktop_${Version}_windows_x64_portable.zip"
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$zipPath = Join-Path $releaseDir "Frpc-Desktop_${Version}_windows_${arch}_portable.zip"
 
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
   throw "Windows executable not found: $sourceExe"

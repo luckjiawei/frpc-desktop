@@ -40,7 +40,7 @@
 
 | 平台 | 软件包 |
 | --- | --- |
-| Windows | `.msi` 与 `.exe` 安装包；便携版 `.zip`（独立 EXE，x64） |
+| Windows | `.msi` 与 `.exe` 安装包；便携版 `.zip`（独立 EXE）；支持 x64 与 Arm64 |
 | macOS | `.dmg`（支持 Apple Silicon 与 Intel） |
 | Linux | `.AppImage`、`.deb`、`.rpm` |
 

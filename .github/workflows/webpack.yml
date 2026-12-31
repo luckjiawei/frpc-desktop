@@ -65,6 +65,7 @@ jobs:
         include:
           - os: ubuntu-latest
           - os: windows-2022
+          - os: windows-11-arm
           - os: macos-latest
             args: "--target universal-apple-darwin"
     steps:
@@ -151,16 +152,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - name: Package Windows portable
-        if: matrix.os == 'windows-2022'
+        if: runner.os == 'Windows'
         id: portable
         shell: pwsh
         run: ./scripts/package-windows-portable.ps1 -Version (Get-Content package.json -Raw | ConvertFrom-Json).version
 
       - name: Upload Windows portable artifact
-        if: matrix.os == 'windows-2022'
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: Frpc-Desktop-windows-x64-portable
+          name: Frpc-Desktop-windows-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}-portable
           path: ${{ steps.portable.outputs.zip_path }}
           if-no-files-found: error
 
@@ -168,12 +169,15 @@ jobs:
   release:
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     runs-on: ${{ matrix.os }}
+    # A failed Arm64 build must not hold back the release.
+    continue-on-error: ${{ matrix.os == 'windows-11-arm' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
           - os: windows-2022
+          - os: windows-11-arm
           - os: macos-latest
             args: "--target universal-apple-darwin"
     steps:
@@ -284,13 +288,13 @@ jobs:
           args: ${{ matrix.args }}
 
       - name: Package Windows portable
-        if: matrix.os == 'windows-2022'
+        if: runner.os == 'Windows'
         id: portable
         shell: pwsh
         run: ./scripts/package-windows-portable.ps1 -Version $env:GITHUB_REF_NAME
 
       - name: Upload Windows portable to release
-        if: matrix.os == 'windows-2022'
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
